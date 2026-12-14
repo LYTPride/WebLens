@@ -486,9 +486,10 @@ export const PodYamlEditTab: React.FC<PodYamlEditTabProps> = ({
       }}
     />
     <ConfirmDialog
+      clusterId={clusterId}
       open={!!saveIntent?.auditReason}
       title={`确认保存 1 个 ${yamlKindLabel(yamlKind)} 的 YAML？`}
-      description="保存后配置会立即提交到当前集群，请确认目标资源与改动内容。"
+      description="保存后配置会立即提交到上述集群，请确认目标资源与改动内容。"
       items={[yamlKind === "node" ? podName : `${namespace}/${podName}`]}
       variant="primary"
       busy={saving}

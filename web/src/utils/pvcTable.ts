@@ -6,7 +6,7 @@ import type { Pod } from "../api";
 import { getPodStatusInfo } from "./podTableStatus";
 
 export type PvcListRow = {
-  metadata?: { name?: string; namespace?: string; deletionTimestamp?: string; creationTimestamp?: string };
+  metadata?: { name?: string; uid?: string; namespace?: string; deletionTimestamp?: string; creationTimestamp?: string };
   spec?: {
     volumeName?: string;
     storageClassName?: string;

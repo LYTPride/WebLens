@@ -190,6 +190,11 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
     };
   }, [dragging, onHeightRatioChange]);
 
+  const activeTabRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTabId]);
+
   if (tabs.length === 0) return null;
 
   const heightPx = minimized ? undefined : `${heightRatio * 100}vh`;
@@ -281,13 +286,14 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
           {tabs.map((t) => (
             <div
               key={t.id}
+              ref={activeTabId === t.id ? activeTabRef : undefined}
               role="button"
               tabIndex={0}
               className={`wl-bottom-panel-tab${activeTabId === t.id ? " wl-bottom-panel-tab--active" : ""}`}
               onClick={() => onActiveTab(t.id)}
             >
               <span>
-                {t.type === "shell"
+                {t.clusterId} / {t.namespace || "集群级"} · {t.type === "shell"
                   ? `Shell: ${t.title}`
                   : t.type === "logs"
                     ? `Logs: ${t.title}`

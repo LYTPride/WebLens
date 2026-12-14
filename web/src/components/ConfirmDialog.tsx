@@ -5,6 +5,7 @@ export type ConfirmDialogVariant = "danger" | "primary";
 export type ConfirmDialogProps = {
   open: boolean;
   title: string;
+  clusterId?: string;
   /** 标题下的说明文字 */
   description?: string;
   /** 列表上方小字，默认「将处理以下资源（可滚动查看全部）：」 */
@@ -29,6 +30,7 @@ export type ConfirmDialogProps = {
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   open,
   title,
+  clusterId,
   description,
   listCaption = "将处理以下资源（可滚动查看全部）：",
   items,
@@ -114,6 +116,11 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         <div id="wl-confirm-title" style={{ fontSize: 15, fontWeight: 600, marginBottom: 10, color: "var(--wl-text-heading)" }}>
           {title}
         </div>
+        {clusterId && (
+          <div style={{ marginBottom: 10, overflowWrap: "anywhere", color: "var(--wl-text-heading)" }}>
+            目标集群：{clusterId}
+          </div>
+        )}
         {description ? (
           <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", marginBottom: 10, lineHeight: 1.5 }}>{description}</div>
         ) : null}

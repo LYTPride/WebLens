@@ -331,9 +331,10 @@ export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
       }}
     />
     <ConfirmDialog
+      clusterId={clusterId}
       open={!!saveIntent?.auditReason}
       title="确认保存 1 个 ConfigMap key？"
-      description="保存后配置会立即提交到当前集群，请确认目标 ConfigMap 与 key。"
+      description="保存后配置会立即提交到上述集群，请确认目标 ConfigMap 与 key。"
       items={[`${ns}/${name}${selected ? ` · key: ${selected.key}` : ""}`]}
       variant="primary"
       busy={saving}

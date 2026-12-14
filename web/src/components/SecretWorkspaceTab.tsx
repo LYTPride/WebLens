@@ -205,6 +205,7 @@ export function SecretKeyEditor({ clusterId, namespace, name, uid, onSaved }: Se
             onConfirm={(reason) => { setAuditOpen(false); setAuditReason(reason); }}
           />
           <ConfirmDialog
+            clusterId={clusterId}
             open={auditReason !== null}
             title="确认更新 Secret 键值？"
             description={error ?? (value === "" ? "此操作将把选中的键更新为空值。" : "此操作将替换选中的键值。")}

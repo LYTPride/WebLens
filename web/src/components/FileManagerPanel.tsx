@@ -748,13 +748,14 @@ export const FileManagerPanel: React.FC<Props> = ({
       </div>
 
       <ConfirmDialog
+        clusterId={clusterId}
         open={deleteConfirmOpen}
         title={
           selectedPaths.length === 1
             ? "确认删除 1 项？"
             : `确认删除 ${selectedPaths.length} 项？`
         }
-        description="将从容器内永久删除所选路径，请谨慎操作。"
+        description={`将从 ${namespace}/${pod} 的容器 ${container} 永久删除所选路径，请谨慎操作。`}
         items={selectedPaths}
         variant="danger"
         zIndex={200}
