@@ -1191,7 +1191,7 @@ export function podLogsUrl(clusterId: string, namespace: string, pod: string, op
 
 export async function fetchPodLogs(url: URL, signal: AbortSignal) {
   const res = await api.get<string>(url.toString(), { responseType: "text", signal });
-  return res.data;
+  return { text: res.data, truncated: res.headers["x-log-truncated"] === "true" };
 }
 
 /**

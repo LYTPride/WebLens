@@ -10,17 +10,29 @@ import (
 )
 
 func TestLogSnapshotLimit(t *testing.T) {
-	for _, size := range []int{0, maxLogSnapshotBytes, maxLogSnapshotBytes + 10} {
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		stream := strings.NewReader(strings.Repeat("x", size))
-		writeLogSnapshot(c, stream)
-		if size <= maxLogSnapshotBytes {
-			if w.Code != http.StatusOK || w.Body.Len() != size {
-				t.Errorf("unexpected response at %d bytes", size)
+	const limit = maxLogSnapshotBytes
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"empty", "", ""},
+		{"exact", strings.Repeat("x", limit), strings.Repeat("x", limit)},
+		{"older lines", "old\n" + strings.Repeat("y", limit-4) + "new\n", strings.Repeat("y", limit-4) + "new\n"},
+		{"multiple windows", strings.Repeat("x", 2*limit) + "last", strings.Repeat("x", limit-4) + "last"},
+		{"exact wrap", strings.Repeat("x", limit) + strings.Repeat("z", limit), strings.Repeat("z", limit)},
+		{"split rune", "中" + strings.Repeat("z", limit-2), strings.Repeat("z", limit-2)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			writeLogSnapshot(c, strings.NewReader(tc.input))
+			if w.Code != http.StatusOK || w.Body.String() != tc.want {
+				t.Fatalf("status=%d, bytes=%d, want 200 and latest %d bytes", w.Code, w.Body.Len(), len(tc.want))
 			}
-		} else if w.Code != http.StatusRequestEntityTooLarge || stream.Len() != 9 {
-			t.Fatal("oversized preview must stop after reading limit + 1")
-		}
+			if (w.Header().Get("X-Log-Truncated") == "true") != (len(tc.input) > limit) {
+				t.Fatal("incorrect truncation signal")
+			}
+		})
 	}
 }

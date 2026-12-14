@@ -166,7 +166,7 @@ export const LogsTab: React.FC<LogsTabProps> = ({
     const next = tailLines * 2;
     try {
       const url = podLogsUrl(clusterId, namespace, podName, { ...logOptions, tailLines: next });
-      const snapshot = await fetchPodLogs(url, signal);
+      const { text: snapshot, truncated: limited } = await fetchPodLogs(url, signal);
       if (signal.aborted) return;
       if (prependHistory(buffer, content, snapshot) === buffer) {
         setHistoryNotice("无法可靠拼接历史，已保留当前日志。可下载完整日志。");
@@ -176,9 +176,9 @@ export const LogsTab: React.FC<LogsTabProps> = ({
       setBuffer((current) => prependHistory(current, content, snapshot));
       setTailLines(next);
       const lines = snapshot.trimEnd().split("\n", next).length;
-      if (lines < next || next >= 8000) {
+      if (limited || lines < next || next >= 8000) {
         setLoadedAllHistory(true);
-        if (lines === next) setHistoryNotice("已达到历史预览上限，可下载完整日志。");
+        if (limited || lines === next) setHistoryNotice("已达到历史预览上限，可下载完整日志。");
       }
       requestAnimationFrame(() => {
         if (!signal.aborted && el.scrollTop === top) el.scrollTop = top + el.scrollHeight - height;
