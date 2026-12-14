@@ -906,10 +906,10 @@ export const AdminAccessModal: React.FC<{
                         </div>
                         <div style={{ display: "flex", gap: 8, marginTop: 9, fontSize: 11 }}>
                           <span style={{ padding: "3px 7px", borderRadius: 999, background: "var(--wl-pill-info-bg)", color: "var(--wl-pill-info-text)" }}>
-                            只读：查看、Logs、文件下载
+                            只读：查看资源、Logs、只读 YAML
                           </span>
                           <span style={{ padding: "3px 7px", borderRadius: 999, background: "var(--wl-pill-success-bg)", color: "var(--wl-pill-success-text)" }}>
-                            读写：编辑、删除、重启、扩缩容、Shell、文件写入
+                            读写：编辑、删除、重启、扩缩容、Shell、文件读写
                           </span>
                         </div>
                       </div>

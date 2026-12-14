@@ -8,6 +8,7 @@ import {
   type SecretValueEncoding,
 } from "../api";
 import { AuditReasonDialog } from "./AuditReasonDialog";
+import { useEditorGuard, type EditorGuard } from "./useEditorGuard";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { YamlMonacoEditor } from "./YamlMonacoEditor";
 import { WlPortal } from "./portal/WlPortal";
@@ -84,11 +85,12 @@ export function SecretYamlPreview({ clusterId, namespace, name }: SecretTarget) 
 }
 
 type SecretKeyEditorProps = SecretTarget & {
+  guard: EditorGuard;
   uid: string;
   onSaved: () => void;
 };
 
-export function SecretKeyEditor({ clusterId, namespace, name, uid, onSaved }: SecretKeyEditorProps) {
+export function SecretKeyEditor({ clusterId, namespace, name, uid, onSaved, guard }: SecretKeyEditorProps) {
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<SecretKeys | null>(null);
   const [key, setKey] = useState("");
@@ -120,6 +122,7 @@ export function SecretKeyEditor({ clusterId, namespace, name, uid, onSaved }: Se
     return () => controller.abort();
   }, [clusterId, namespace, name, uid, revision]);
 
+  const confirmDiscard = useEditorGuard(guard, value !== null);
   const canEdit = !!snapshot && !snapshot.secret.immutable && !!key;
   const target = `${namespace}/${name}`;
   const save = async () => {
@@ -148,9 +151,12 @@ export function SecretKeyEditor({ clusterId, namespace, name, uid, onSaved }: Se
             disabled={!snapshot?.keys.length || saving}
             style={control}
             onChange={(event) => {
-              setKey(event.currentTarget.value);
-              setValue(null);
-              setError(null);
+              const nextKey = event.currentTarget.value;
+              confirmDiscard(() => {
+                setKey(nextKey);
+                setValue(null);
+                setError(null);
+              });
             }}
           >
             {!snapshot?.keys.length && <option value="">—</option>}
@@ -168,7 +174,7 @@ export function SecretKeyEditor({ clusterId, namespace, name, uid, onSaved }: Se
             <option value="base64">Base64</option>
           </select>
         </label>
-        <button type="button" style={control} disabled={saving} onClick={() => setRevision((n) => n + 1)}>重新加载</button>
+        <button type="button" style={control} disabled={saving} onClick={() => confirmDiscard(() => setRevision((n) => n + 1))}>重新加载</button>
         <button
           type="button"
           style={control}

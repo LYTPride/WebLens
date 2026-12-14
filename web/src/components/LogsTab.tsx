@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { fetchPodLogs, streamPodLogs } from "../api";
+import { appendLogs, prependHistory, type LogBuffer } from "../utils/logBuffer";
+import { fetchPodLogs, podLogsUrl, streamPodLogs } from "../api";
 import { ClearableSearchInput } from "./ClearableSearchInput";
 import { DropdownMenuPortal } from "./DropdownMenuPortal";
 
@@ -22,7 +23,11 @@ export const LogsTab: React.FC<LogsTabProps> = ({
   containers,
   isActive = true,
 }) => {
-  const [content, setContent] = useState("");
+  const [buffer, setBuffer] = useState<LogBuffer>({ content: "", truncated: false });
+  const { content, truncated } = buffer;
+  const history = useRef<AbortController | null>(null);
+  const [tailLines, setTailLines] = useState(500);
+  const [historyNotice, setHistoryNotice] = useState("");
   const [search, setSearch] = useState("");
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
   const [currentContainer, setCurrentContainer] = useState(container);
@@ -40,20 +45,46 @@ export const LogsTab: React.FC<LogsTabProps> = ({
 
   useEffect(() => {
     if (!isActive) return;
-    setContent("");
+    const controller = new AbortController();
+    history.current = controller;
+    setBuffer({ content: "", truncated: false });
+    setTailLines(500);
+    setLoadedAllHistory(false);
+    setLoadingOlder(false);
+    setHistoryNotice("");
+    setAutoScroll(true);
     setError(null);
     setCurrentMatchIndex(0);
     const nowIso = new Date().toISOString();
     setSinceTime(nowIso);
+    // 合并短时间内的网络分片，限制全文搜索和渲染频率。
+    let pending: LogBuffer = { content: "", truncated: false };
+    let timer: number | undefined;
+    const flush = () => {
+      const chunk = pending;
+      pending = { content: "", truncated: false };
+      timer = undefined;
+      setBuffer((prev) => chunk.truncated ? chunk : appendLogs(prev, chunk.content));
+    };
     const cancel = streamPodLogs(clusterId, namespace, podName, {
       container: currentContainer || undefined,
       tailLines: 500,
       previous: showPrevious,
       timestamps: showTimestamps,
-      onChunk: (text) => setContent((prev) => prev + text),
-      onError: (err) => setError(err?.message ?? "加载失败"),
+      onChunk: (text) => {
+        if (controller.signal.aborted) return;
+        pending = appendLogs(pending, text);
+        timer ??= window.setTimeout(flush, 100);
+      },
+      onError: (err) => {
+        if (!controller.signal.aborted) setError(err.message === "HTTP 413" ? "预览超出上限，请下载完整日志" : err.message);
+      },
     });
-    return cancel;
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      cancel();
+    };
   }, [isActive, clusterId, namespace, podName, currentContainer, showPrevious, showTimestamps]);
 
   useEffect(() => {
@@ -67,7 +98,7 @@ export const LogsTab: React.FC<LogsTabProps> = ({
     const re = new RegExp(keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
     const list: { start: number; end: number }[] = [];
     let m: RegExpExecArray | null;
-    while ((m = re.exec(content)) !== null) {
+    while (list.length < 1000 && (m = re.exec(content)) !== null) {
       list.push({ start: m.index, end: m.index + m[0].length });
     }
     return { matches: list, total: list.length };
@@ -94,39 +125,18 @@ export const LogsTab: React.FC<LogsTabProps> = ({
     }
   };
 
-  const downloadAsFile = async (mode: "visible" | "all") => {
-    try {
-      let data = content;
-      if (mode === "all") {
-        data = await fetchPodLogs(
-          clusterId,
-          namespace,
-          podName,
-          currentContainer || undefined,
-          false,
-          showPrevious,
-          showTimestamps,
-          undefined, // all logs: 不带 sinceTime
-        );
-      }
-      // 统一换行符为 CRLF，避免在部分编辑器（如 Windows 记事本）中显示为单行
-      const normalized = data.replace(/\r?\n/g, "\r\n");
-      const blob = new Blob([normalized], { type: "text/plain;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      const containerPart = currentContainer ? `-${currentContainer}` : "";
-      const suffix = mode === "visible" ? "visible" : "all";
-      a.href = url;
-      a.download = `${podName}${containerPart}-${suffix}-logs.txt`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      setDownloadMenuOpen(false);
-    } catch (e: any) {
-      setError(e?.message ?? "下载日志失败");
-      setDownloadMenuOpen(false);
+  const logOptions = { container: currentContainer, previous: showPrevious, timestamps: showTimestamps };
+  const downloadAsFile = (mode: "visible" | "all") => {
+    const a = document.createElement("a");
+    if (mode === "all") {
+      a.href = podLogsUrl(clusterId, namespace, podName, { ...logOptions, download: true }).toString();
+    } else {
+      const blob = new Blob([content.replace(/\r?\n/g, "\r\n")], { type: "text/plain;charset=utf-8" });
+      a.href = URL.createObjectURL(blob);
     }
+    a.download = `${podName}-${currentContainer}-${mode}-logs.txt`;
+    a.click();
+    if (mode === "visible") URL.revokeObjectURL(a.href);
   };
 
   const segments = useMemo(() => {
@@ -144,52 +154,45 @@ export const LogsTab: React.FC<LogsTabProps> = ({
     return list;
   }, [content, keyword, matches]);
 
-  const handleScroll = () => {
+  const handleScroll = async () => {
     const el = preRef.current;
-    if (!el) return;
-    if (loadedAllHistory || loadingOlder) return;
-    // 当用户滚动到顶部附近时，尝试加载更早的日志
-    if (el.scrollTop <= 40) {
-      setLoadingOlder(true);
-      const oldScrollHeight = el.scrollHeight;
-      const oldScrollTop = el.scrollTop;
-      fetchPodLogs(
-        clusterId,
-        namespace,
-        podName,
-        currentContainer || undefined,
-        false,
-        showPrevious,
-        showTimestamps,
-        undefined, // load older: 明确拉全量，再做前缀合并
-      )
-        .then((full) => {
-          if (!full) return;
-          // 尝试在完整日志中找到当前内容的最后一次出现位置，以避免重复
-          const idx = full.lastIndexOf(content);
-          let merged: string;
-          if (idx >= 0) {
-            merged = full.slice(0, idx) + content;
-          } else {
-            merged = full;
-          }
-          setContent(merged);
-          setLoadedAllHistory(true);
-          // 在下一帧调整 scrollTop，尽量保持当前视图位置不跳动
-          setTimeout(() => {
-            const node = preRef.current;
-            if (!node) return;
-            const newHeight = node.scrollHeight;
-            node.scrollTop = newHeight - oldScrollHeight + oldScrollTop;
-          }, 0);
-        })
-        .catch((e: any) => {
-          // 加载更早日志失败不影响现有内容，只提示错误一次
-          setError((prev) => prev ?? e?.message ?? "加载更早日志失败");
-        })
-        .finally(() => {
-          setLoadingOlder(false);
-        });
+    const signal = history.current?.signal;
+    if (!el || !signal || signal.aborted || !content || truncated || loadedAllHistory || loadingOlder || el.scrollTop > 40) return;
+    setAutoScroll(false);
+    setHistoryNotice("");
+    setLoadingOlder(true);
+    const height = el.scrollHeight;
+    const top = el.scrollTop;
+    const next = tailLines * 2;
+    try {
+      const url = podLogsUrl(clusterId, namespace, podName, { ...logOptions, tailLines: next });
+      const snapshot = await fetchPodLogs(url, signal);
+      if (signal.aborted) return;
+      if (prependHistory(buffer, content, snapshot) === buffer) {
+        setHistoryNotice("无法可靠拼接历史，已保留当前日志。可下载完整日志。");
+        setLoadedAllHistory(true);
+        return;
+      }
+      setBuffer((current) => prependHistory(current, content, snapshot));
+      setTailLines(next);
+      const lines = snapshot.trimEnd().split("\n", next).length;
+      if (lines < next || next >= 8000) {
+        setLoadedAllHistory(true);
+        if (lines === next) setHistoryNotice("已达到历史预览上限，可下载完整日志。");
+      }
+      requestAnimationFrame(() => {
+        if (!signal.aborted && el.scrollTop === top) el.scrollTop = top + el.scrollHeight - height;
+      });
+    } catch (err: any) {
+      if (signal.aborted) return;
+      if (err.response?.status === 413) {
+        setLoadedAllHistory(true);
+        setHistoryNotice("历史预览超过 4 MiB，请下载完整日志。");
+      } else {
+        setHistoryNotice("历史加载失败，请重新上翻。");
+      }
+    } finally {
+      if (!signal.aborted) setLoadingOlder(false);
     }
   };
 
@@ -240,7 +243,7 @@ export const LogsTab: React.FC<LogsTabProps> = ({
         </select>
         {sinceTime && (
           <span style={{ fontSize: 12, color: "var(--wl-text-muted)", marginLeft: 8, whiteSpace: "nowrap" }}>
-            Logs from{" "}
+            开始查看{" "}
             {(() => {
               const d = new Date(sinceTime);
               if (Number.isNaN(d.getTime())) return sinceTime;
@@ -260,7 +263,7 @@ export const LogsTab: React.FC<LogsTabProps> = ({
             onChange={(e) => setShowPrevious(e.target.checked)}
             style={{ margin: 0 }}
           />
-          previous 容器日志
+          上次实例日志
         </label>
         <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: "var(--wl-text-secondary)" }}>
           <input
@@ -321,7 +324,7 @@ export const LogsTab: React.FC<LogsTabProps> = ({
         {keyword && (
           <>
             <span style={{ fontSize: 12, color: "var(--wl-text-secondary)", whiteSpace: "nowrap" }}>
-              × {total > 0 ? `${safeIndex + 1}/${total}` : "0/0"}
+              × {total === 1000 && "前 1000 项 "}{total > 0 ? `${safeIndex + 1}/${total}` : "0/0"}
             </span>
             <button
               type="button"
@@ -409,6 +412,12 @@ export const LogsTab: React.FC<LogsTabProps> = ({
           )}
         </div>
       </div>
+      {(error || truncated || historyNotice || loadingOlder) && (
+        <div role="status" style={{ padding: "4px 10px", fontSize: 12, color: "var(--wl-text-secondary)" }}>
+          {error && <span style={{ color: "var(--wl-status-error-text)" }}>{error} </span>}
+          {truncated ? "预览仅保留最近约 52 万字符，可下载完整日志。" : loadingOlder ? "加载更早日志…" : historyNotice}
+        </div>
+      )}
       <pre
         ref={preRef}
         onScroll={handleScroll}
@@ -430,10 +439,8 @@ export const LogsTab: React.FC<LogsTabProps> = ({
           minHeight: 0,
         }}
       >
-        {error ? (
-          <span style={{ color: "#f97373" }}>{error}</span>
-        ) : content === "" ? (
-          "(等待日志…)"
+        {content === "" ? (
+          error ? "" : "(等待日志…)"
         ) : (
           segments.map((seg, i) =>
             seg.type === "text" ? (

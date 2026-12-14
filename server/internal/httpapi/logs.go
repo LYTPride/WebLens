@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"bufio"
+	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"time"
@@ -57,23 +59,26 @@ func registerLogRoutes(r *gin.Engine, reg *cluster.Registry) {
 
 		req := client.CoreV1().Pods(ns).GetLogs(pod, opts)
 
-		if !follow {
-			data, err := req.DoRaw(c.Request.Context())
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-				return
-			}
-			c.Data(http.StatusOK, "text/plain; charset=utf-8", data)
-			return
-		}
-
-		// streaming follow
 		stream, err := req.Stream(c.Request.Context())
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		defer stream.Close()
+
+		c.Header("Cache-Control", "no-store")
+		if !follow {
+			if c.Query("download") == "true" {
+				c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": pod + "-" + container + "-all-logs.txt"}))
+				c.Header("Content-Type", "text/plain; charset=utf-8")
+				if _, err := io.Copy(c.Writer, stream); err != nil {
+					c.Error(err)
+				}
+				return
+			}
+			writeLogSnapshot(c, stream)
+			return
+		}
 
 		w := c.Writer
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -88,14 +93,14 @@ func registerLogRoutes(r *gin.Engine, reg *cluster.Registry) {
 
 		reader := bufio.NewReader(stream)
 		for {
-			line, err := reader.ReadBytes('\n')
+			line, err := reader.ReadSlice('\n')
 			if len(line) > 0 {
 				if _, writeErr := w.Write(line); writeErr != nil {
 					return
 				}
 				flusher.Flush()
 			}
-			if err != nil {
+			if err != nil && err != bufio.ErrBufferFull {
 				// EOF or context cancelled
 				return
 			}
@@ -103,3 +108,17 @@ func registerLogRoutes(r *gin.Engine, reg *cluster.Registry) {
 	})
 }
 
+const maxLogSnapshotBytes = 4 << 20
+
+func writeLogSnapshot(c *gin.Context, stream io.Reader) {
+	data, err := io.ReadAll(io.LimitReader(stream, maxLogSnapshotBytes+1))
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "读取日志失败"})
+		return
+	}
+	if len(data) > maxLogSnapshotBytes {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "日志超出预览上限，请下载完整日志"})
+		return
+	}
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", data)
+}

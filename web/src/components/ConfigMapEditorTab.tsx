@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { applyConfigMapYaml, type ConfigMap } from "../api";
 import { AuditReasonDialog } from "./AuditReasonDialog";
+import { useEditorGuard, type EditorGuard } from "./useEditorGuard";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
   deriveConfigMapKeyRows,
@@ -9,6 +10,7 @@ import {
 } from "../utils/configMapTable";
 
 export type ConfigMapEditorTabProps = {
+  guard: EditorGuard;
   clusterId: string;
   configMap: ConfigMap;
   references: ConfigMapReferenceSummary;
@@ -68,6 +70,7 @@ function toolbarButtonStyle(disabled: boolean): React.CSSProperties {
 
 export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
   clusterId,
+  guard,
   configMap,
   references,
   onClose,
@@ -119,6 +122,7 @@ export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
 
   const isEditable = selected?.source === "data";
   const isDirty = valueDraft !== initialValue;
+  const confirmDiscard = useEditorGuard(guard, isDirty);
   const ns = draft.metadata.namespace ?? "";
   const name = draft.metadata.name;
   const impactText = formatConfigMapReferenceSummary(references);
@@ -187,7 +191,8 @@ export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setSelectedId(id)}
+                  disabled={saving}
+                  onClick={() => { if (!active) confirmDiscard(() => setSelectedId(id)); }}
                   style={{
                     width: "100%",
                     display: "flex",
@@ -260,7 +265,7 @@ export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
             >
               Download
             </button>
-            <button type="button" onClick={onClose} style={toolbarButtonStyle(false)}>
+            <button type="button" onClick={() => confirmDiscard(onClose)} style={toolbarButtonStyle(false)}>
               Close
             </button>
             <button
@@ -297,7 +302,7 @@ export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
           <textarea
             value={valueDraft}
             onChange={(e) => setValueDraft(e.currentTarget.value)}
-            readOnly={!isEditable}
+            readOnly={!isEditable || saving}
             spellCheck={false}
             style={{
               flex: 1,

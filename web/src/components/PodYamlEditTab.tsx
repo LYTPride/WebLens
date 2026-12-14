@@ -19,10 +19,12 @@ import {
 } from "../api";
 import { AuditReasonDialog } from "./AuditReasonDialog";
 import { ClearableSearchInput } from "./ClearableSearchInput";
+import { useEditorGuard, type EditorGuard } from "./useEditorGuard";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { YamlMonacoEditor, type YamlMonacoEditorHandle } from "./YamlMonacoEditor";
 
 interface PodYamlEditTabProps {
+  guard: EditorGuard;
   clusterId: string;
   namespace: string;
   podName: string;
@@ -113,6 +115,7 @@ export const PodYamlEditTab: React.FC<PodYamlEditTabProps> = ({
   clusterId,
   namespace,
   podName,
+  guard,
   yamlKind = "pod",
   onClose,
   onSaved,
@@ -162,11 +165,13 @@ export const PodYamlEditTab: React.FC<PodYamlEditTabProps> = ({
     }
   }, [clusterId, namespace, podName, yamlKind]);
 
-  useEffect(() => {
-    if (isActive) loadYaml();
-  }, [isActive, loadYaml]);
-
   const isDirty = yaml !== initialYaml;
+  const confirmDiscard = useEditorGuard(guard, isDirty);
+  const wasActive = useRef(false);
+  useEffect(() => {
+    if (isActive && !wasActive.current && !isDirty && !loading) void loadYaml();
+    wasActive.current = isActive;
+  }, [isActive, isDirty, loading, loadYaml]);
 
   const keyword = search.trim();
   const { matches, total } = useMemo(() => {
@@ -271,13 +276,6 @@ export const PodYamlEditTab: React.FC<PodYamlEditTabProps> = ({
       return;
     }
     setSaveIntent({ andClose });
-  };
-
-  const cancel = () => {
-    setYaml(initialYaml);
-    setError(null);
-    setErrorHint(null);
-    onClose();
   };
 
   if (loading) {
@@ -398,7 +396,7 @@ export const PodYamlEditTab: React.FC<PodYamlEditTabProps> = ({
           )}
           <button
             type="button"
-            onClick={cancel}
+            onClick={() => confirmDiscard(onClose)}
             style={{
               padding: "6px 12px",
               borderRadius: 4,
@@ -472,7 +470,7 @@ export const PodYamlEditTab: React.FC<PodYamlEditTabProps> = ({
         </div>
       ) : (
         <div style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden" }}>
-          <YamlMonacoEditor ref={editorRef} value={yaml} onChange={setYaml} readOnly={readOnly} />
+          <YamlMonacoEditor ref={editorRef} value={yaml} onChange={setYaml} readOnly={readOnly || saving} />
         </div>
       )}
     </div>

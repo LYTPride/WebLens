@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { WlPortal } from "./portal/WlPortal";
 import { PodShell } from "./PodShell";
 import { LogsTab } from "./LogsTab";
 import { PodYamlEditTab } from "./PodYamlEditTab";
@@ -195,6 +197,33 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
     activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTabId]);
 
+  const [dirtyIds, setDirtyIds] = useState(() => new Set<string>());
+  const [discard, setDiscard] = useState<{ ids: string[]; proceed: () => void } | null>(null);
+  const markDirty = useCallback((id: string, dirty: boolean) => {
+    setDirtyIds((prev) => {
+      if (prev.has(id) === dirty) return prev;
+      const next = new Set(prev);
+      if (dirty) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const requestDiscard = (id: string | null, proceed: () => void) => {
+    const ids = id === null ? [...dirtyIds] : dirtyIds.has(id) ? [id] : [];
+    if (ids.length) setDiscard({ ids, proceed });
+    else proceed();
+  };
+  useEffect(() => {
+    if (discard?.ids.some((id) => !dirtyIds.has(id))) setDiscard(null);
+    if (!dirtyIds.size) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirtyIds, discard]);
+
   if (tabs.length === 0) return null;
 
   const heightPx = minimized ? undefined : `${heightRatio * 100}vh`;
@@ -224,6 +253,23 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
         boxSizing: "border-box",
       }}
     >
+      {discard && (
+        <WlPortal>
+          <ConfirmDialog
+            open
+            title="放弃未保存的修改？"
+            description="继续后，下列编辑内容将丢失。"
+            items={tabs.filter((t) => discard.ids.includes(t.id)).map((t) => {
+              const task = t.type === "edit" ? `${t.yamlKind ?? "pod"} YAML` : t.type === "config-editor" ? "ConfigMap 键" : "Secret 键";
+              return `${t.clusterId} / ${t.namespace || "集群级"} · ${task} / ${t.pod}`;
+            })}
+            confirmText="放弃修改"
+            cancelText="保留修改"
+            onClose={() => setDiscard(null)}
+            onConfirm={discard.proceed}
+          />
+        </WlPortal>
+      )}
       {/* 拖拽条 */}
       <div
         role="button"
@@ -293,6 +339,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
               onClick={() => onActiveTab(t.id)}
             >
               <span>
+                {dirtyIds.has(t.id) && <span title="未保存">● </span>}
                 {t.clusterId} / {t.namespace || "集群级"} · {t.type === "shell"
                   ? `Shell: ${t.title}`
                   : t.type === "logs"
@@ -307,7 +354,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onCloseTab(t.id);
+                  requestDiscard(t.id, () => onCloseTab(t.id));
                 }}
                 style={{
                   padding: 0,
@@ -334,7 +381,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
           >
             {minimized ? "▴" : "▾"}
           </button>
-          <button type="button" onClick={onCloseAll} style={panelBtnStyle} title="关闭全部">
+          <button type="button" onClick={() => requestDiscard(null, onCloseAll)} style={panelBtnStyle} title="关闭全部">
             关闭全部
           </button>
         </div>
@@ -553,6 +600,8 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
                 />
               ) : tab.type === "edit" ? (
                 <PodYamlEditTab
+                  key={tab.readOnly ? "view" : "edit"}
+                  guard={{ id: tab.id, markDirty, requestDiscard }}
                   clusterId={tab.clusterId}
                   namespace={tab.namespace}
                   podName={tab.pod}
@@ -566,6 +615,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
                 <SecretYamlPreview clusterId={tab.clusterId} namespace={tab.namespace} name={tab.pod} />
               ) : tab.type === "secret-editor" && tab.secretUid ? (
                 <SecretKeyEditor
+                  guard={{ id: tab.id, markDirty, requestDiscard }}
                   clusterId={tab.clusterId}
                   namespace={tab.namespace}
                   name={tab.pod}
@@ -577,6 +627,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
                 />
               ) : tab.configMap && tab.configMapReferences ? (
                 <ConfigMapEditorTab
+                  guard={{ id: tab.id, markDirty, requestDiscard }}
                   clusterId={tab.clusterId}
                   configMap={tab.configMap}
                   references={tab.configMapReferences}

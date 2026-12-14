@@ -17,7 +17,7 @@ export function canInScope(
   if (!scope) return false;
   if (scope.capabilities) return scope.capabilities.includes(capability);
   if (scope.accessRole === "operator") return true;
-  return capability === "resource.read" || capability === "pod.logs" || capability === "file.read";
+  return capability === "resource.read" || capability === "pod.logs";
 }
 
 export function scopeRoleLabel(role: ReturnType<typeof scopeAccessRole>): string {
