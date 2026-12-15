@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import type { IngressDescribeView, K8sEvent } from "../../api";
-import type { IngressTrafficLabel, IngressTroubleshootResult } from "../../utils/ingressTroubleshoot";
+import type { IngressPodFilter, IngressTrafficLabel, IngressTroubleshootResult } from "../../utils/ingressTroubleshoot";
 import { DescribeEventsSection } from "./DescribeEventsSection";
 import { ResourceJumpChip } from "../ResourceJumpChip";
 import { ResourceNameWithCopy } from "../ResourceNameWithCopy";
@@ -99,7 +99,11 @@ function trafficLabelPill(hl: IngressTrafficLabel): React.CSSProperties {
   let bg = "var(--wl-pill-success-bg)";
   let border = "var(--wl-pill-success-border)";
   let color = "var(--wl-pill-success-text)";
-  if (hl === "关注") {
+  if (hl === "待确认") {
+    bg = "var(--wl-bg-elevated)";
+    border = "var(--wl-border-subtle)";
+    color = "var(--wl-text-secondary)";
+  } else if (hl === "关注") {
     bg = "var(--wl-pill-attention-bg)";
     border = "var(--wl-pill-attention-border)";
     color = "var(--wl-pill-attention-text)";
@@ -133,7 +137,7 @@ export type IngressDescribeContentProps = {
   /** 与列表/展开同一套排障模型；缺省时 Rules 仅展示静态列 */
   troubleshoot?: IngressTroubleshootResult | null;
   onJumpServices?: (serviceName: string) => void;
-  onJumpPods?: (hint: string) => void;
+  onJumpPods?: (filter: IngressPodFilter) => void;
   onCopyName: (name: string) => void;
 };
 
@@ -298,8 +302,9 @@ export function IngressDescribeContent({
                             <ResourceJumpChip
                               label="Pods"
                               compact
-                              onClick={() => onJumpPods(r.serviceName)}
-                              title="打开 Pods 列表并过滤此名称"
+                              disabled={!r.podFilter}
+                              onClick={() => r.podFilter && onJumpPods(r.podFilter)}
+                              title={r.podFilter ? "按此 Service 的标签选择器查看 Pods" : "没有可用的 Service 标签选择器"}
                             />
                           </div>
                         ) : (

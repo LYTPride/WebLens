@@ -14,6 +14,7 @@ import (
 	"weblens/server/internal/cluster"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -153,6 +154,7 @@ func authRequired(store *auth.Store) gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录", "code": "SESSION_EXPIRED"})
 			return
 		}
+		c.Header("X-Request-ID", uuid.NewString())
 		c.Set(authUserKey, user)
 		c.Set(authSessionKey, tokenHash)
 		if user.MustChangePassword && !isPasswordChangeAllowedPath(c.Request.URL.Path) {
@@ -184,7 +186,9 @@ func authRequired(store *auth.Store) gin.HandlerFunc {
 
 func attachSessionRevocation(c *gin.Context, store *auth.Store, tokenHash string) func() {
 	path := c.Request.URL.Path
-	if !strings.HasSuffix(path, "/watch") && !strings.HasSuffix(path, "/exec") {
+	capability := requiredCapabilityForRequest(c)
+	stream := capability == auth.CapabilityPodLogs || capability == auth.CapabilityFileRead || capability == auth.CapabilityFileWrite
+	if !stream && !strings.HasSuffix(path, "/watch") && !strings.HasSuffix(path, "/exec") {
 		return func() {}
 	}
 	clusterID, namespace, kind, _ := clusterScopeFromPath(c)
@@ -201,9 +205,9 @@ func attachSessionRevocation(c *gin.Context, store *auth.Store, tokenHash string
 			case <-ticker.C:
 				checkCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				user, _, err := store.ValidateSession(checkCtx, tokenHash, time.Now())
-				if err == nil && kind == "secrets" && !user.IsRoot {
-					role, allowed, scopeErr := store.UserAccessRoleForScope(checkCtx, user, clusterID, namespace)
-					if scopeErr == nil && (!allowed || !auth.RoleAllows(role, auth.CapabilityResourceRead)) {
+				if err == nil && (kind == "secrets" || stream) && !user.IsRoot {
+					allowed, scopeErr := store.UserHasCapability(checkCtx, user, clusterID, namespace, capability)
+					if scopeErr == nil && !allowed {
 						cancel()
 						cancelRequest()
 						return

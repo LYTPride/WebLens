@@ -5,7 +5,7 @@
 import type { Pod } from "../api";
 
 /** 与 App 内 K8sItem 形状兼容的通用列表行 */
-export type ServiceListRow = { metadata?: { name?: string; namespace?: string }; spec?: unknown; [k: string]: unknown };
+export type ServiceListRow = { metadata?: { name?: string; uid?: string; namespace?: string }; spec?: unknown; [k: string]: unknown };
 
 export type ServicePortExpandRow = {
   name: string;

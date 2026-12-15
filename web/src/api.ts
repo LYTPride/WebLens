@@ -1170,32 +1170,28 @@ export async function fetchDeploymentDescribe(
   return res.data;
 }
 
-export async function fetchPodLogs(
-  clusterId: string,
-  namespace: string,
-  pod: string,
-  container?: string,
-  follow = false,
-  previous = false,
-  timestamps = false,
-  sinceTime?: string,
-) {
-  const res = await api.get<string>(
-    `/api/clusters/${encodeURIComponent(
-      clusterId,
-    )}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/logs`,
-    {
-      params: {
-        container,
-        follow,
-        previous,
-        timestamps,
-        ...(sinceTime ? { sinceTime } : {}),
-      },
-      responseType: "text",
-    },
+export function podLogsUrl(clusterId: string, namespace: string, pod: string, opts: {
+  container?: string;
+  tailLines?: number;
+  previous?: boolean;
+  timestamps?: boolean;
+  download?: boolean;
+}) {
+  const url = new URL(
+    `/api/clusters/${encodeURIComponent(clusterId)}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/logs`,
+    window.location.origin,
   );
-  return res.data;
+  if (opts.container) url.searchParams.set("container", opts.container);
+  if (opts.tailLines != null) url.searchParams.set("tailLines", String(opts.tailLines));
+  if (opts.previous) url.searchParams.set("previous", "true");
+  if (opts.timestamps) url.searchParams.set("timestamps", "true");
+  if (opts.download) url.searchParams.set("download", "true");
+  return url;
+}
+
+export async function fetchPodLogs(url: URL, signal: AbortSignal) {
+  const res = await api.get<string>(url.toString(), { responseType: "text", signal });
+  return { text: res.data, truncated: res.headers["x-log-truncated"] === "true" };
 }
 
 /**
@@ -1216,17 +1212,9 @@ export function streamPodLogs(
   },
 ): () => void {
   const ac = new AbortController();
-  const base = typeof window !== "undefined" ? window.location.origin : "";
-  const url = new URL(
-    `/api/clusters/${encodeURIComponent(clusterId)}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/logs`,
-    base,
-  );
-  url.searchParams.set("follow", "true");
-  if (opts.container) url.searchParams.set("container", opts.container);
-  if (opts.tailLines != null) url.searchParams.set("tailLines", String(opts.tailLines));
-  if (opts.previous) url.searchParams.set("previous", "true");
-  if (opts.timestamps) url.searchParams.set("timestamps", "true");
-   if (opts.sinceTime) url.searchParams.set("sinceTime", opts.sinceTime);
+  const url = podLogsUrl(clusterId, namespace, pod, opts);
+  if (!opts.previous) url.searchParams.set("follow", "true");
+  if (opts.sinceTime) url.searchParams.set("sinceTime", opts.sinceTime);
 
   fetch(url.toString(), { credentials: "same-origin", signal: ac.signal })
     .then(async (res) => {
@@ -1239,7 +1227,11 @@ export function streamPodLogs(
       const decoder = new TextDecoder();
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          const tail = decoder.decode();
+          if (tail) opts.onChunk(tail);
+          break;
+        }
         opts.onChunk(decoder.decode(value, { stream: true }));
       }
     })

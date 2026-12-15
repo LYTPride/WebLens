@@ -58,6 +58,8 @@ ConfigMap 支持两个底部 tab：
 - **YAML Edit**：从三点菜单「编辑 YAML」打开，复用 YAML 编辑器并走 ConfigMap 专用 YAML API，支持 Save、Save & Close、Cancel、搜索、刷新加载与保存错误提示。
 - **Config Editor**：从三点菜单「编辑配置」打开。左侧显示 key 列表，右侧查看当前 key 内容；`data` 文本 key 支持编辑保存，`binaryData` 以只读方式展示 base64 内容。当前 key 支持复制与下载。
 
+当前键有未保存的内容时，切换键或关闭标签会要求确认。选择「保留修改」会停留在原键。
+
 编辑器顶部会提示当前影响范围。修改 ConfigMap 后，相关工作负载可能需要重启才会读取新配置；删除或改名 key 可能导致应用启动失败。
 
 若 YAML 加载或保存失败，面板会显示后端返回的真实错误正文。403 通常表示当前身份缺少 `get` 或 `update` ConfigMap 权限；404 通常表示资源已删除、命名空间不匹配，或当前选中的集群与目标 kubeconfig/context 不一致。

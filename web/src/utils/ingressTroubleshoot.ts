@@ -6,10 +6,13 @@ import type { Pod } from "../api";
 import type { IngressDescribeView } from "../api";
 import type { IngressRow } from "./ingressTable";
 
-/** 与 Pods 表「状态标签」文案对齐 */
-export type IngressTrafficLabel = "健康" | "关注" | "警告" | "严重";
+export type IngressDataIssues = { services?: string; pods?: string };
+export type IngressPodFilter = { namespace: string; serviceName: string; selector: Record<string, string> };
+
+export type IngressTrafficLabel = "待确认" | "健康" | "关注" | "警告" | "严重";
 
 const LABEL_RANK: Record<IngressTrafficLabel, number> = {
+  待确认: -1,
   健康: 0,
   关注: 1,
   警告: 2,
@@ -17,6 +20,7 @@ const LABEL_RANK: Record<IngressTrafficLabel, number> = {
 };
 
 export type IngressRuleDiagStatus =
+  | "待确认"
   | "正常"
   | "Service 不存在"
   | "无 selector"
@@ -34,6 +38,7 @@ export type IngressRuleDiagRow = {
   portDisplay: string;
   tlsHint: string;
   status: IngressRuleDiagStatus;
+  podFilter?: IngressPodFilter;
   detail: string;
   /** 用于行样式：0 正常 1 关注 2 警告 3 严重 */
   severityRank: number;
@@ -74,7 +79,7 @@ function getService(services: Map<string, unknown>, ns: string, name: string): {
   return { item, spec };
 }
 
-function podsMatchingSelector(pods: Pod[], ns: string, selector: Record<string, string> | undefined): Pod[] {
+export function podsMatchingSelector(pods: Pod[], ns: string, selector: Record<string, string> | undefined): Pod[] {
   if (!selector || Object.keys(selector).length === 0) return [];
   return pods.filter((p) => {
     if ((p.metadata.namespace ?? "") !== ns) return false;
@@ -197,6 +202,7 @@ function diagnoseOnePath(
   pb: PathBackend,
   services: Map<string, unknown>,
   pods: Pod[],
+  issues: IngressDataIssues,
 ): IngressRuleDiagRow {
   const base = {
     host: pb.host,
@@ -221,6 +227,9 @@ function diagnoseOnePath(
     };
   }
 
+  if (issues.services) {
+    return { ...base, status: "待确认", detail: `Service ${issues.services}`, severityRank: 0 };
+  }
   const hit = getService(services, ns, pb.svcName);
   if (!hit) {
     return {
@@ -251,19 +260,25 @@ function diagnoseOnePath(
     };
   }
 
+  const podFilter = { namespace: ns, serviceName: pb.svcName, selector: sel };
   if (!ingressBackendPortMatchesService(pb.ingPort, hit.spec?.ports)) {
     return {
       ...base,
+      podFilter,
       status: "端口可能不匹配",
       detail: "Ingress 端口与 Service ports 未对齐，请核对",
       severityRank: 2,
     };
   }
 
+  if (issues.pods) {
+    return { ...base, status: "待确认", detail: `Pods ${issues.pods}`, severityRank: 0 };
+  }
   const matched = podsMatchingSelector(pods, ns, sel);
   if (matched.length === 0) {
     return {
       ...base,
+      podFilter,
       status: "无匹配 Pod",
       detail: `无符合 selector 的 Pod（${pb.svcName}）`,
       severityRank: 3,
@@ -273,6 +288,7 @@ function diagnoseOnePath(
   if (!anyPodRunning(matched)) {
     return {
       ...base,
+      podFilter,
       status: "后端 Pod 异常",
       detail: "有匹配 Pod 但当前无 Running 实例",
       severityRank: 3,
@@ -283,6 +299,7 @@ function diagnoseOnePath(
   if (wr >= 2) {
     return {
       ...base,
+      podFilter,
       status: "后端 Pod 异常",
       detail: `匹配 Pod ${matched.length} 个，存在非健康实例`,
       severityRank: wr,
@@ -291,6 +308,7 @@ function diagnoseOnePath(
   if (wr === 1) {
     return {
       ...base,
+      podFilter,
       status: "后端 Pod 异常",
       detail: "部分 Pod 为「关注」状态",
       severityRank: 1,
@@ -299,6 +317,7 @@ function diagnoseOnePath(
 
   return {
     ...base,
+    podFilter,
     status: "正常",
     detail: `后端 ${matched.length} Pod，状态正常`,
     severityRank: 0,
@@ -313,7 +332,7 @@ function aggregateLabel(rows: IngressRuleDiagRow[]): IngressTrafficLabel {
   if (m >= 3) return "严重";
   if (m === 2) return "警告";
   if (m === 1) return "关注";
-  return "健康";
+  return rows.some((r) => r.status === "待确认") ? "待确认" : "健康";
 }
 
 function buildSummary(
@@ -322,6 +341,7 @@ function buildSummary(
   missing: string[],
   noPod: string[],
 ): string {
+  if (label === "待确认") return rows.find((r) => r.status === "待确认")!.detail;
   if (label === "健康") return "正常";
   const bad = rows.filter((r) => r.severityRank > 0).length;
   const total = rows.length;
@@ -342,6 +362,7 @@ export function buildIngressTroubleshoot(
   row: IngressRow,
   services: unknown[],
   pods: Pod[],
+  issues: IngressDataIssues = {},
 ): IngressTroubleshootResult {
   const ns = row.metadata?.namespace ?? "";
   const svcMap = new Map<string, unknown>();
@@ -354,7 +375,7 @@ export function buildIngressTroubleshoot(
   }
 
   const paths = collectPathBackends(row);
-  const ruleRows = paths.map((pb) => diagnoseOnePath(ns, pb, svcMap, pods));
+  const ruleRows = paths.map((pb) => diagnoseOnePath(ns, pb, svcMap, pods, issues));
 
   if (ruleRows.length === 0) {
     const emptyRow: IngressRuleDiagRow = {
@@ -409,6 +430,7 @@ export function buildIngressTroubleshootFromDescribeView(
   view: IngressDescribeView,
   services: unknown[],
   pods: Pod[],
+  issues: IngressDataIssues = {},
 ): IngressTroubleshootResult {
   const rulesFlat = Array.isArray(view.rules) ? view.rules : [];
   const byHost = new Map<
@@ -462,7 +484,7 @@ export function buildIngressTroubleshootFromDescribeView(
         : undefined,
     },
   };
-  return buildIngressTroubleshoot(row, services, pods);
+  return buildIngressTroubleshoot(row, services, pods, issues);
 }
 
 function parsePortFromDescribe(port: string): { name?: string; number?: number } | undefined {
