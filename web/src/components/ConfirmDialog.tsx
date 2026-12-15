@@ -1,3 +1,4 @@
+import { MAX_AUDIT_REASON_LENGTH } from "../constants/audit";
 import React, { useCallback, useEffect, useState } from "react";
 
 export type ConfirmDialogVariant = "danger" | "primary";
@@ -20,7 +21,9 @@ export type ConfirmDialogProps = {
   busyText?: string;
   zIndex?: number;
   onClose: () => void;
-  onConfirm: () => void | Promise<void>;
+  requireReason?: boolean;
+  children?: React.ReactNode;
+  onConfirm: (reason: string) => void | Promise<void>;
 };
 
 /**
@@ -42,26 +45,40 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   zIndex = 185,
   onClose,
   onConfirm,
+  requireReason,
+  children,
 }) => {
   const [submitting, setSubmitting] = useState(false);
+  const [reason, setReason] = useState("");
+  const [failure, setFailure] = useState("");
+  const invalid = requireReason && !reason.trim();
   const locked = busy || submitting;
 
   useEffect(() => {
-    if (!open) setSubmitting(false);
+    if (!open) {
+      setSubmitting(false);
+      setReason("");
+      setFailure("");
+      return;
+    }
+    const previous = document.activeElement;
+    return () => { if (previous instanceof HTMLElement) previous.focus(); };
   }, [open]);
 
   const handleConfirm = useCallback(async () => {
-    if (locked) return;
+    if (locked || invalid) return;
+    setFailure("");
     try {
       setSubmitting(true);
-      await Promise.resolve(onConfirm());
+      await Promise.resolve(onConfirm(reason.trim()));
       onClose();
-    } catch {
-      /* 错误由调用方 toast/setError 处理 */
+    } catch (err) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      setFailure(status === 409 ? "资源版本冲突，请重新加载后核对修改。" : "提交失败，请核对操作目标和错误提示。");
     } finally {
       setSubmitting(false);
     }
-  }, [locked, onConfirm, onClose]);
+  }, [locked, invalid, reason, onConfirm, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -103,7 +120,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         aria-modal
         aria-labelledby="wl-confirm-title"
         style={{
-          width: 440,
+          width: children ? 860 : 440,
+          maxHeight: "90vh",
+          overflowY: "auto",
           maxWidth: "92vw",
           padding: 20,
           borderRadius: 10,
@@ -155,6 +174,16 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             </div>
           </>
         ) : null}
+        {children}
+        {requireReason && <label style={{ display: "block", marginTop: 12, color: "var(--wl-text-primary)", fontSize: 13 }}>
+          操作原因（必填）
+          <textarea required autoFocus rows={3} maxLength={MAX_AUDIT_REASON_LENGTH} disabled={locked}
+            value={reason} onChange={e => setReason(e.currentTarget.value)}
+            placeholder="说明变更目的，请勿填写密码或凭据"
+            style={{ width: "100%", boxSizing: "border-box", padding: 8, marginTop: 6, color: "inherit",
+              background: "var(--wl-bg-input)", borderRadius: 6, border: "1px solid var(--wl-border-strong)" }} />
+        </label>}
+        {failure && <div role="alert" className="wl-context">{failure}</div>}
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
           <button
             type="button"
@@ -178,7 +207,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           <button
             type="button"
             className={variant === "primary" ? "wl-confirm-btn-primary" : "wl-confirm-btn-danger"}
-            disabled={locked}
+            disabled={locked || invalid}
             onClick={() => void handleConfirm()}
             style={{
               padding: "6px 14px",

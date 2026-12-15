@@ -5,7 +5,6 @@ import { creationTimestampToAgeSeconds, formatAgeFromMetadata } from "../utils/k
 import { sortByState, type ResourceListSortState } from "../utils/resourceListSort";
 import { ResizableTh } from "./ResizableTh";
 import { ResourceRowMenu, ResourceRowMenuItem } from "./ResourceRowMenu";
-import { ResourceSortArrows } from "./ResourceSortArrows";
 import { CopyIcon } from "./icons/CopyIcon";
 
 const columns = ["name", "namespace", "type", "keys", "immutable", "age", "actions"] as const;
@@ -95,13 +94,10 @@ export function SecretsListTable({
               width={columnWidths[key]}
               thBase={thStyle}
               onResizeStart={beginResize(key)}
-              sortTrailing={key !== "actions" && (
-                <ResourceSortArrows
-                  activeDirection={sort?.key === key ? sort.direction : null}
-                  onPickAsc={() => setSort({ key, direction: "asc" })}
-                  onPickDesc={() => setSort({ key, direction: "desc" })}
-                />
-              )}
+              sort={key !== "actions" ? {
+                direction: sort?.key === key ? sort.direction : null,
+                onChange: (direction) => setSort({ key, direction }),
+              } : undefined}
             />
           ))}
         </tr>

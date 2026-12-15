@@ -8,6 +8,7 @@ export type ConfigMapReferenceMethod = "volume" | "envFrom" | "env";
 
 export type ConfigMapReference = {
   kind: ConfigMapReferenceKind;
+  uid?: string;
   namespace: string;
   name: string;
   method: ConfigMapReferenceMethod;
@@ -162,7 +163,7 @@ function addPodContainerRefs(
   for (const container of containers ?? []) {
     for (const envFrom of container.envFrom ?? []) {
       if (envFrom.configMapRef?.name === cmName) {
-        refs.push({ kind: "Pod", namespace: cmNamespace, name: pod.metadata.name, method: "envFrom", containerName: container.name });
+        refs.push({ kind: "Pod", namespace: cmNamespace, name: pod.metadata.name, uid: pod.metadata.uid, method: "envFrom", containerName: container.name });
       }
     }
     for (const env of container.env ?? []) {
@@ -171,7 +172,7 @@ function addPodContainerRefs(
         refs.push({
           kind: "Pod",
           namespace: cmNamespace,
-          name: pod.metadata.name,
+          name: pod.metadata.name, uid: pod.metadata.uid,
           method: "env",
           containerName: container.name,
           keyName: ref.key,
@@ -190,7 +191,7 @@ export function deriveConfigMapReferences(pods: Pod[], cmNamespace: string, cmNa
         references.push({
           kind: "Pod",
           namespace: cmNamespace,
-          name: pod.metadata.name,
+          name: pod.metadata.name, uid: pod.metadata.uid,
           method: "volume",
           volumeName: volume.name,
         });

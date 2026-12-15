@@ -1,7 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import type { AuditedActionConfirmRequest } from "./AuditReasonDialog";
 import { ResizableTh } from "./ResizableTh";
-import { ResourceSortArrows } from "./ResourceSortArrows";
 import { SelectionHeaderCell } from "./SelectionHeaderCell";
 import { CopyIcon } from "./icons/CopyIcon";
 import { ResourceRowMenu, ResourceRowMenuItem } from "./ResourceRowMenu";
@@ -227,15 +226,10 @@ export function ConfigMapsListTable({
               <ResizableTh
                 key={k}
                 label={CONFIGMAP_COLUMN_LABELS[k]}
-                sortTrailing={
-                  sk != null ? (
-                    <ResourceSortArrows
-                      activeDirection={listSort?.key === sk ? listSort.direction : null}
-                      onPickAsc={() => setListSort({ key: sk, direction: "asc" })}
-                      onPickDesc={() => setListSort({ key: sk, direction: "desc" })}
-                    />
-                  ) : undefined
-                }
+                sort={sk != null ? {
+                  direction: listSort?.key === sk ? listSort.direction : null,
+                  onChange: (direction) => setListSort({ key: sk, direction }),
+                } : undefined}
                 width={columnWidths[k] ?? CONFIGMAP_COLUMN_DEFAULTS[k]}
                 thBase={thStyle}
                 onResizeStart={beginResize(k)}

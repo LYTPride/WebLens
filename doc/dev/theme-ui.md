@@ -21,10 +21,10 @@
 - **主题切换**：`web/src/components/ThemeToggleButton.tsx`，太阳 / 月亮线条 icon，交叉淡入淡出。
 - **平台配置**：齿轮 icon，点击弹出与原「平台配置」相同的下拉菜单（逻辑仍在 `App.tsx`）；hover 仅 icon 提亮。
 
-## 左侧导航与把手
+## 左侧导航与顶栏对齐
 
-- **轨道**：`App.tsx` 中 `.wl-sidebar-rail` 控制展开宽度；导航内容为 `Sidebar`（`edge="rail"` 时由轨道承担右侧分隔线）。
-- **把手**：`.wl-sidebar-grip` 为边栏右缘中部局部凸耳，与侧栏同色；收起时仅保留小凸耳，不保留整条竖向控制条。
+- 顶栏品牌右侧的按钮控制左侧导航展开和收起。导航右缘仅保留直线分隔，收起后不占宽度。
+- 桌面端品牌区宽度取侧栏宽度 `--wl-sidebar-nav-w` 与列表边距 `--wl-list-inset` 之和，使作用域选择器与展开侧栏时的列表标题、表格左边线对齐。窄屏优先保留作用域可用空间。
 - **资源项 hover**：可点击项使用 `button.wl-sidebar-resource-item`（分组标题仅为文案 `div`，无该类）。Hover 背景为 `var(--wl-menu-item-hover)`（深色主题下与 `var(--wl-bg-row-hover)` 区分于侧栏底色，避免「看不见 hover」）；激活项为 `wl-sidebar-resource-item--active`，优先级高于 hover。
 - **v1 隐藏入口**：`web/src/utils/v1HiddenViews.ts` 中的 `V1_HIDDEN_VIEWS` 用于侧栏过滤与视图回退；当前 **Nodes** 等入口可按需隐藏，**业务逻辑与 API 仍保留**，恢复时从集合中移除即可。
 

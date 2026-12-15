@@ -1,6 +1,5 @@
 import React, { useRef } from "react";
 import { ResizableTh } from "./ResizableTh";
-import { ResourceSortArrows } from "./ResourceSortArrows";
 import {
   isNodeSortableColumnKey,
   type ResourceListSortState,
@@ -186,15 +185,10 @@ export function NodesListTable({
               <ResizableTh
                 key={k}
                 label={NODE_COLUMN_LABELS[k]}
-                sortTrailing={
-                  sk != null && isNodeSortableColumnKey(sk) ? (
-                    <ResourceSortArrows
-                      activeDirection={listSort?.key === sk ? listSort.direction : null}
-                      onPickAsc={() => setListSort({ key: sk, direction: "asc" })}
-                      onPickDesc={() => setListSort({ key: sk, direction: "desc" })}
-                    />
-                  ) : undefined
-                }
+                sort={sk != null && isNodeSortableColumnKey(sk) ? {
+                  direction: listSort?.key === sk ? listSort.direction : null,
+                  onChange: (direction) => setListSort({ key: sk, direction }),
+                } : undefined}
                 width={columnWidths[k] ?? NODE_COLUMN_DEFAULTS[k]}
                 thBase={thStyle}
                 onResizeStart={beginResize(k)}

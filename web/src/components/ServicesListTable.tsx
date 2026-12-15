@@ -17,7 +17,6 @@ import {
   secondaryExpandTdBase,
 } from "./SecondaryExpandTable";
 import { ResizableTh } from "./ResizableTh";
-import { ResourceSortArrows } from "./ResourceSortArrows";
 import {
   isServiceSortableColumnKey,
   type ResourceListSortState,
@@ -132,7 +131,7 @@ export type ServicesListTableProps = {
   setRowBusyKey: (k: string | null) => void;
   openDescribe: (svc: ServiceListRow) => void;
   openEditTab: (svc: ServiceListRow) => void;
-  jumpToPods: (name: string) => void;
+  jumpToPods: (name: string, namespace: string, uid?: string) => void;
   copyName: (name: string) => void;
   setActionConfirm: (request: AuditedActionConfirmRequest) => void;
   onDeletedOne: (ns: string, name: string) => void;
@@ -213,15 +212,10 @@ export function ServicesListTable({
               <ResizableTh
                 key={k}
                 label={SERVICE_COLUMN_LABELS[k]}
-                sortTrailing={
-                  sk != null && isServiceSortableColumnKey(sk) ? (
-                    <ResourceSortArrows
-                      activeDirection={listSort?.key === sk ? listSort.direction : null}
-                      onPickAsc={() => setListSort({ key: sk, direction: "asc" })}
-                      onPickDesc={() => setListSort({ key: sk, direction: "desc" })}
-                    />
-                  ) : undefined
-                }
+                sort={sk != null && isServiceSortableColumnKey(sk) ? {
+                  direction: listSort?.key === sk ? listSort.direction : null,
+                  onChange: (direction) => setListSort({ key: sk, direction }),
+                } : undefined}
                 width={columnWidths[k] ?? SERVICE_COLUMN_DEFAULTS[k]}
                 thBase={thStyle}
                 onResizeStart={beginResize(k)}
@@ -593,7 +587,7 @@ export function ServicesListTable({
                                   <ResourceJumpChip
                                     label="Pods"
                                     compact
-                                    onClick={() => jumpToPods(er.podName)}
+                                    onClick={() => jumpToPods(er.podName, ns, er.podUid)}
                                     title="打开 Pods 列表并过滤"
                                   />
                                 ) : (

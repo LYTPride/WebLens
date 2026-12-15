@@ -8,7 +8,7 @@
 
 - **登录与权限**：首次部署通过 `scripts/init.sh` 初始化唯一受保护的根管理员 `admin`；根管理员可创建平台管理员或普通用户，创建/重置使用一次性随机临时密码；本机可通过 `scripts/reset-admin-password.sh` 恢复遗失的 root 密码。用户、平台配置和授权保存到 SQLite（默认 `data/weblens.db`）；支持 `viewer/operator` 作用域角色、后端能力拦截及操作审计，最终权限仍与 Kubernetes RBAC 取交集，说明见 `doc/guide/authentication.md`
 - **界面主题**：支持 **浅色 / 深色** 切换（顶栏右上角太阳/月亮 icon），样式由 CSS 变量统一驱动；平台配置入口为同组 **齿轮 icon**，下拉菜单与设置项行为不变
-- **多集群**：作用域选择（cluster + namespace preset）、应用与刷新
+- **多集群**：打开顶栏作用域菜单自动刷新集群列表，搜索后点击目标行的「应用」切换集群与命名空间
 - **Pods / Deployments / StatefulSets**：列表采用 **HTTP List（快照）+ Watch（增量）** 同一套模式；Deployments / StatefulSets 支持 Describe、扩缩容、重启、删除等（以当前版本为准）；Pods Describe 侧栏
 - **列表能力**（Pods、Deployments 等）：主标题为 **类型 · 命名空间 / 条数**（集群与作用域详情见上方「集群与命名空间」小字，避免重复占宽）；Name 筛选、表头拖拽调宽、**按列排序**（Watch 更新后仍按当前排序重排；开启排序时若某行排序位置因数据变化而改变，可有轻量行内提示）；**Age 列** 以服务端下发的 **`serverTimeMs`** 为时间基准（配合前端单调推进），减轻本机时间与集群不一致带来的误判；偏差超阈值时有轻量提示；**Ingress / StatefulSet / Service 行内展开子表** 同样支持表头调宽与格内换行，下拉菜单统一 **body Portal** 定位（见 `doc/dev/portal-dropdown-and-secondary-tables.md`）
 - **YAML 编辑**（Pods、Deployments、StatefulSets、Ingresses、Services、PVCs、ConfigMaps 等）：Monaco（高亮、minimap、折叠、sticky 上下文、搜索与保存），按资源类型走对应 API

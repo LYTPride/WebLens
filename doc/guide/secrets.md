@@ -4,7 +4,7 @@
 
 ## Describe 与 Pod 联动
 
-点击 Secret 名称打开右侧 Describe，再到「关联资源」查看当前可见的 Pod 引用。表格与 PVC 的 Describe 共用布局，显示 Pod 名称、健康标签、Status 和节点。悬停或聚焦 Pod 名称区域时会显示复制按钮。点击「联动」列的「Pods」会打开 Pods 列表并按该名称筛选。侧栏较窄时可以在表格内横向滚动。
+点击 Secret 名称打开右侧 Describe，再到「关联资源」查看当前可见的 Pod 引用。表格与 PVC 的 Describe 共用布局，显示 Pod 名称、健康标签、Status 和节点。悬停或聚焦 Pod 名称区域时会显示复制按钮。点击「联动」列的「Pods」会按命名空间、完整名称和实例 UID 定位引用该 Secret 的 Pod。侧栏较窄时可以在表格内横向滚动。
 
 ## 三点菜单与权限
 

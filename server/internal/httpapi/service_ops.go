@@ -13,6 +13,7 @@ import (
 	"weblens/server/internal/cluster"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -47,14 +48,15 @@ type ServicePortView struct {
 
 // ServiceEndpointRowView Endpoints 展开行
 type ServiceEndpointRowView struct {
-	IP         string `json:"ip"`
-	Ports      string `json:"ports"`
-	Ready      bool   `json:"ready"`
-	NodeName   string `json:"nodeName,omitempty"`
-	PodName    string `json:"podName,omitempty"`
-	PodHealth  string `json:"podHealth,omitempty"`
-	PodPhase   string `json:"podPhase,omitempty"`
-	Note       string `json:"note,omitempty"`
+	PodUID    string `json:"podUid,omitempty"`
+	IP        string `json:"ip"`
+	Ports     string `json:"ports"`
+	Ready     bool   `json:"ready"`
+	NodeName  string `json:"nodeName,omitempty"`
+	PodName   string `json:"podName,omitempty"`
+	PodHealth string `json:"podHealth,omitempty"`
+	PodPhase  string `json:"podPhase,omitempty"`
+	Note      string `json:"note,omitempty"`
 }
 
 // ServiceIngressRefView 引用本 Service 的 Ingress 规则摘要
@@ -66,6 +68,7 @@ type ServiceIngressRefView struct {
 
 // ServiceRelatedPodView selector 命中的 Pod
 type ServiceRelatedPodView struct {
+	UID         string `json:"uid,omitempty"`
 	Name        string `json:"name"`
 	Phase       string `json:"phase"`
 	HealthLabel string `json:"healthLabel"`
@@ -73,23 +76,25 @@ type ServiceRelatedPodView struct {
 
 // ServiceDescribeView 结构化 Service Describe
 type ServiceDescribeView struct {
-	Name                  string                       `json:"name"`
-	Namespace             string                       `json:"namespace"`
-	CreationTimestamp     string                       `json:"creationTimestamp,omitempty"`
-	Labels                map[string]string            `json:"labels,omitempty"`
-	Annotations           map[string]string            `json:"annotations,omitempty"`
-	Type                  string                       `json:"type"`
-	ClusterIP             string                       `json:"clusterIP"`
-	ExternalName          string                       `json:"externalName,omitempty"`
-	SessionAffinity       string                       `json:"sessionAffinity"`
-	LoadBalancerIngress   []string                     `json:"loadBalancerIngress,omitempty"`
-	Ports                 []ServicePortView            `json:"ports"`
-	Selector              map[string]string            `json:"selector,omitempty"`
-	EndpointReadyCount    int                          `json:"endpointReadyCount"`
-	EndpointNotReadyCount int                          `json:"endpointNotReadyCount"`
-	EndpointRows          []ServiceEndpointRowView     `json:"endpointRows"`
-	RelatedPods           []ServiceRelatedPodView      `json:"relatedPods"`
-	ReferencedByIngresses []ServiceIngressRefView      `json:"referencedByIngresses"`
+	Name                   string                   `json:"name"`
+	Namespace              string                   `json:"namespace"`
+	CreationTimestamp      string                   `json:"creationTimestamp,omitempty"`
+	Labels                 map[string]string        `json:"labels,omitempty"`
+	Annotations            map[string]string        `json:"annotations,omitempty"`
+	Type                   string                   `json:"type"`
+	ClusterIP              string                   `json:"clusterIP"`
+	ExternalName           string                   `json:"externalName,omitempty"`
+	SessionAffinity        string                   `json:"sessionAffinity"`
+	LoadBalancerIngress    []string                 `json:"loadBalancerIngress,omitempty"`
+	Ports                  []ServicePortView        `json:"ports"`
+	Selector               map[string]string        `json:"selector,omitempty"`
+	EndpointIssue          string                   `json:"endpointIssue,omitempty"`
+	RelatedPodsUnavailable bool                     `json:"relatedPodsUnavailable,omitempty"`
+	EndpointReadyCount     int                      `json:"endpointReadyCount"`
+	EndpointNotReadyCount  int                      `json:"endpointNotReadyCount"`
+	EndpointRows           []ServiceEndpointRowView `json:"endpointRows"`
+	RelatedPods            []ServiceRelatedPodView  `json:"relatedPods"`
+	ReferencedByIngresses  []ServiceIngressRefView  `json:"referencedByIngresses"`
 }
 
 // ServiceDescribeResponse Describe API 响应
@@ -124,7 +129,7 @@ func selectorMatches(labels map[string]string, sel map[string]string) bool {
 		return false
 	}
 	for k, v := range sel {
-		if labels[k] != v {
+		if actual, exists := labels[k]; !exists || actual != v {
 			return false
 		}
 	}
@@ -153,6 +158,7 @@ func buildServiceEndpointRows(ep *corev1.Endpoints, podHealth map[string]PodHeal
 			}
 			if a.TargetRef != nil && a.TargetRef.Kind == "Pod" {
 				row.PodName = a.TargetRef.Name
+				row.PodUID = string(a.TargetRef.UID)
 				if h, ok := podHealth[a.TargetRef.Name]; ok {
 					row.PodHealth = h.HealthLabel
 				}
@@ -170,6 +176,7 @@ func buildServiceEndpointRows(ep *corev1.Endpoints, podHealth map[string]PodHeal
 			}
 			if a.TargetRef != nil && a.TargetRef.Kind == "Pod" {
 				row.PodName = a.TargetRef.Name
+				row.PodUID = string(a.TargetRef.UID)
 				if h, ok := podHealth[a.TargetRef.Name]; ok {
 					row.PodHealth = h.HealthLabel
 				}
@@ -285,6 +292,7 @@ func buildServiceDescribeView(ctx context.Context, client *kubernetes.Clientset,
 		pctx, pcancel := context.WithTimeout(ctx, 8*time.Second)
 		pods, err := client.CoreV1().Pods(svc.Namespace).List(pctx, metav1.ListOptions{})
 		pcancel()
+		view.RelatedPodsUnavailable = err != nil
 		if err == nil {
 			for i := range pods.Items {
 				p := &pods.Items[i]
@@ -292,6 +300,7 @@ func buildServiceDescribeView(ctx context.Context, client *kubernetes.Clientset,
 					h := computePodHealth(p, now)
 					podHealth[p.Name] = h
 					view.RelatedPods = append(view.RelatedPods, ServiceRelatedPodView{
+						UID:         string(p.UID),
 						Name:        p.Name,
 						Phase:       string(p.Status.Phase),
 						HealthLabel: h.HealthLabel,
@@ -307,6 +316,14 @@ func buildServiceDescribeView(ctx context.Context, client *kubernetes.Clientset,
 	ep, err := client.CoreV1().Endpoints(svc.Namespace).Get(ctx, svc.Name, metav1.GetOptions{})
 	if err != nil {
 		view.EndpointRows = nil
+		switch {
+		case apierrors.IsForbidden(err):
+			view.EndpointIssue = "暂无 Endpoints 访问权限"
+		case apierrors.IsNotFound(err):
+			view.EndpointIssue = "未找到 Endpoints 对象"
+		default:
+			view.EndpointIssue = "端点数据加载失败，请刷新"
+		}
 	} else {
 		rows, r, n := buildServiceEndpointRows(ep, podHealth)
 		view.EndpointRows = rows

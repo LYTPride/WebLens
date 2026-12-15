@@ -40,9 +40,13 @@
 
 ## 联动行为（与实现位置）
 
-- Ingress 展开 / Describe：**Services** 打开 Services 列表并过滤对应 Service 名；**Pods** 使用跳转时 Service 的命名空间和标签选择器筛选 Pod。没有可用选择器时禁用入口。可叠加名称搜索，点击 Service 筛选标签的 × 取消关联筛选。
-- Services 展开 / Describe Endpoints：**Pods** 打开 Pods 列表并过滤 Pod 名（`jumpToPods` / `jumpServiceToPods`）。
-- Service Describe 中引用 Ingress：**Ingress** 打开 Ingress 列表并过滤（`jumpServiceToIngress`）。
+- Ingress 展开 / Describe：**Services** 按命名空间和完整名称定位对应的 Service；**Pods** 使用跳转时 Service 的命名空间和标签选择器筛选 Pod。没有可用选择器时禁用入口。可叠加名称搜索，点击 Service 筛选标签的 × 取消关联筛选。
+- Services 展开 / Describe Endpoints：**Pods** 按命名空间和完整名称定位 Pod。端点提供 UID 时，同时核对实例身份。同名 Pod 重建后，需主动选择查看新实例。
+- Service Describe 中引用 Ingress：**Ingress** 按命名空间和完整名称定位 Ingress。
+
+排查访问异常时，从 Ingress 规则进入 Service 详情，先看就绪端点数，再点未就绪端点旁的 Pod 查看容器状态和日志。「查看选择器匹配的 Pods」展示标签匹配的候选实例，实际就绪情况以 Endpoints 为准。无权读取、对象不存在和请求失败会分别提示。ExternalName 的远端可用性需要另行验证。
+
+通过[返回路径](./resource-lists.md#跨资源排障与同步状态)可以回到之前的规则或端点。
 
 具体 API 与数据结构见后端 `ingress_ops.go`、`service_ops.go` 与前端 `api.ts`。
 

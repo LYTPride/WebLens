@@ -17,7 +17,7 @@ import {
   fetchConfigMapYaml,
   applyConfigMapYaml,
 } from "../api";
-import { AuditReasonDialog } from "./AuditReasonDialog";
+import { ChangePreview } from "./YamlMonacoEditor";
 import { ClearableSearchInput } from "./ClearableSearchInput";
 import { useEditorGuard, type EditorGuard } from "./useEditorGuard";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -128,7 +128,7 @@ export const PodYamlEditTab: React.FC<PodYamlEditTabProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [errorHint, setErrorHint] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saveIntent, setSaveIntent] = useState<{ andClose: boolean; auditReason?: string } | null>(null);
+  const [saveIntent, setSaveIntent] = useState<{ andClose: boolean } | null>(null);
   const [search, setSearch] = useState("");
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
   const editorRef = useRef<YamlMonacoEditorHandle>(null);
@@ -425,7 +425,7 @@ export const PodYamlEditTab: React.FC<PodYamlEditTabProps> = ({
                   fontSize: 12,
                 }}
               >
-                Save
+                保存
               </button>
               <button
                 type="button"
@@ -441,7 +441,7 @@ export const PodYamlEditTab: React.FC<PodYamlEditTabProps> = ({
                   fontSize: 12,
                 }}
               >
-                Save & Close
+                保存并关闭
               </button>
             </>
           )}
@@ -474,18 +474,10 @@ export const PodYamlEditTab: React.FC<PodYamlEditTabProps> = ({
         </div>
       )}
     </div>
-    <AuditReasonDialog
-      open={!!saveIntent && !saveIntent.auditReason}
-      actionLabel="编辑 YAML"
-      items={[`${yamlKindLabel(yamlKind)} ${yamlKind === "node" ? podName : `${namespace}/${podName}`}`]}
-      onClose={() => setSaveIntent(null)}
-      onConfirm={(auditReason) => {
-        setSaveIntent((current) => current ? { ...current, auditReason } : null);
-      }}
-    />
     <ConfirmDialog
       clusterId={clusterId}
-      open={!!saveIntent?.auditReason}
+      open={!!saveIntent}
+      requireReason
       title={`确认保存 1 个 ${yamlKindLabel(yamlKind)} 的 YAML？`}
       description="保存后配置会立即提交到上述集群，请确认目标资源与改动内容。"
       items={[yamlKind === "node" ? podName : `${namespace}/${podName}`]}
@@ -493,12 +485,10 @@ export const PodYamlEditTab: React.FC<PodYamlEditTabProps> = ({
       busy={saving}
       busyText="保存中…"
       onClose={() => setSaveIntent(null)}
-      onConfirm={async () => {
-        const intent = saveIntent;
-        if (!intent?.auditReason) return;
-        await save(intent.andClose, intent.auditReason);
-      }}
-    />
+      onConfirm={async (reason) => { if (saveIntent) await save(saveIntent.andClose, reason); }}
+    >
+      <ChangePreview original={initialYaml} modified={yaml} language="yaml" />
+    </ConfirmDialog>
     </>
   );
 };

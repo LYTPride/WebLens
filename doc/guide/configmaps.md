@@ -55,8 +55,10 @@ Events 使用统一的 Describe Events 区块，Warning/Normal 在深色与浅�
 
 ConfigMap 支持两个底部 tab：
 
-- **YAML Edit**：从三点菜单「编辑 YAML」打开，复用 YAML 编辑器并走 ConfigMap 专用 YAML API，支持 Save、Save & Close、Cancel、搜索、刷新加载与保存错误提示。
+- **YAML Edit**：从三点菜单「编辑 YAML」打开，复用 YAML 编辑器并走 ConfigMap 专用 YAML API，支持「保存」「保存并关闭」、Cancel、搜索、刷新加载与保存错误提示。
 - **Config Editor**：从三点菜单「编辑配置」打开。左侧显示 key 列表，右侧查看当前 key 内容；`data` 文本 key 支持编辑保存，`binaryData` 以只读方式展示 base64 内容。当前 key 支持复制与下载。
+
+保存 YAML 或当前文本键时，在确认窗口核对目标集群、资源和差异，再填写操作原因。取消确认会保留草稿。
 
 当前键有未保存的内容时，切换键或关闭标签会要求确认。选择「保留修改」会停留在原键。
 
