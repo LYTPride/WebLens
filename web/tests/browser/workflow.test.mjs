@@ -44,6 +44,8 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
     };
   });
   page.on("pageerror", err => errors.push(err.message));
+  const clusterName = "kubernetes-admin-" + "a1b2c3".repeat(12);
+  const clusters = { items: [{ id: "local", name: clusterName, filePath: "/local" }] };
   const scope = { id: "s1", clusterId: "local", namespace, alias: "MockScope", role: "operator" };
   await page.route("**/api/**", async route => {
     const url = new URL(route.request().url());
@@ -71,7 +73,8 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       "/api/clusters/local/services": { items: [{ metadata: { name: "gateway", namespace, uid: "svc" }, spec: service }] },
       "/api/clusters/local/services/demo/gateway/describe": { view: service, events: [] },
       "/api/auth/me": { user: { id: 1, username: "demo", role: "admin", isRoot: true }, scopes: [scope] },
-      "/api/clusters": { items: [{ id: "local", name: "local", filePath: "/local" }] },
+      "/api/clusters/reload": clusters,
+      "/api/clusters": clusters,
       "/api/cluster-combos": { items: [scope] },
       "/api/clusters/local/namespaces": { items: [namespace] },
       "/api/clusters/local/events": { items: [event] },
@@ -82,9 +85,49 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
   });
   try {
     await page.goto(server.resolvedUrls.local[0]);
-    await page.getByText("请选择作用域", { exact: true }).click();
-    await page.getByText(/MockScope/).first().click();
-    await page.getByRole("button", { name: "应用", exact: true }).click();
+    const trigger = page.locator(".wl-scope-trigger");
+    const reload = page.waitForResponse("**/api/clusters/reload");
+    await trigger.click();
+    await reload;
+    const search = page.locator(".wl-searchable-dropdown-panel input");
+    await page.locator(".wl-searchable-dropdown-panel input:focus").waitFor();
+    await search.fill("unmatched");
+    assert.equal(await page.locator(".wl-scope-row").count(), 0);
+    await search.fill("MockScope");
+    const row = page.locator(".wl-scope-row").filter({ hasText: "MockScope" });
+    await row.getByText(/MockScope/).click();
+    assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+    assert.equal(await trigger.getAttribute("title"), "请选择作用域");
+    await row.getByRole("button", { name: "应用", exact: true }).click();
+    await row.waitFor({ state: "hidden" });
+    assert.equal(await trigger.getAttribute("title"), "MockScope（" + clusterName + " · demo）");
+    const role = page.locator(".wl-scope-bar").getByText("管理员");
+    const brand = await page.locator(".wl-product-brand__name").boundingBox();
+    for (const item of [trigger, role]) {
+      const box = await item.boundingBox();
+      assert.ok(Math.abs(box.y + box.height / 2 - brand.y - brand.height / 2) < 2);
+    }
+    assert.ok(await page.locator("header").first().evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.getByText("retrying", { exact: true }).first().waitFor();
+    await t.test("顶栏作用域与列表对齐，品牌旁按钮可收起和展开侧栏", async () => {
+      const sidebar = page.locator("#resource-sidebar");
+      const heading = page.locator("main h3").first();
+      const table = page.locator("main table").first();
+      const left = (await trigger.boundingBox()).x;
+      assert.equal((await heading.boundingBox()).x, left);
+      assert.equal((await table.boundingBox()).x, left);
+      const toggle = page.locator(".wl-product-brand button");
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+      await toggle.click();
+      await sidebar.waitFor({ state: "hidden" });
+      await page.waitForFunction(() => document.querySelector("#resource-sidebar").offsetWidth === 0);
+      assert.ok((await heading.boundingBox()).x < left);
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+      await toggle.press("Enter");
+      await page.waitForFunction(x => document.querySelector("main h3").getBoundingClientRect().left === x, left);
+      assert.equal((await table.boundingBox()).x, left);
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+    });
     await page.getByText("retrying", { exact: true }).first().click();
     await page.locator(".wl-resource-jump").last().click();
     await page.getByText("checkout", { exact: true }).first().click();
@@ -100,7 +143,23 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       await page.getByText("刷新列表", { exact: true }).click();
       await page.getByText("查看当前同名资源").click();
       await page.getByText("checkout", { exact: true }).first().waitFor();
-      await page.getByLabel("按此列升序排序").first().click();
+      const headers = page.locator("th[aria-sort]");
+      const header = headers.first();
+      const handle = header.getByTitle("拖拽调整列宽");
+      const before = await header.boundingBox();
+      await handle.hover();
+      await page.mouse.down();
+      await page.mouse.move(before.x + before.width + 24, before.y + 10, { steps: 4 });
+      await page.mouse.up();
+      assert.ok((await header.boundingBox()).width > before.width);
+      assert.equal(await page.locator("th:not([aria-sort]) .wl-sort-header").count(), 0);
+      assert.equal(await header.getAttribute("aria-sort"), "none");
+      for (const direction of ["ascending", "descending", "ascending"]) {
+        await header.click({ position: { x: 3, y: 5 } });
+        assert.equal(await header.getAttribute("aria-sort"), direction);
+      }
+      await headers.nth(1).click();
+      assert.equal(await headers.nth(1).getAttribute("aria-sort"), "ascending");
       await page.getByText("恢复默认排序").waitFor();
       await page.getByText("刷新列表", { exact: true }).click();
       await page.getByText("恢复默认排序").click();
@@ -247,9 +306,19 @@ test("登录、跨集群同名日志标签与作用域撤销", async t => {
   await page.getByPlaceholder("请输入密码").fill("fixture");
   await page.getByRole("button", { name: "登录", exact: true }).click();
   for (const id of ["alpha", "beta"]) {
-    await page.getByText(id === "alpha" ? "请选择作用域" : /alpha（alpha/).first().click();
-    await page.getByText(new RegExp(id + " · " + id)).first().click();
-    await page.getByRole("button", { name: "应用", exact: true }).click();
+    const trigger = page.locator(".wl-scope-trigger");
+    const previous = await trigger.getAttribute("title");
+    const refresh = page.waitForResponse("**/api/clusters");
+    await trigger.click();
+    await refresh;
+    const row = page.locator(".wl-scope-row").filter({ hasText: id });
+    await row.getByText(new RegExp(id + " · " + id)).click();
+    assert.equal(await trigger.getAttribute("title"), previous);
+    assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+    assert.equal(await page.locator(".wl-scope-apply").evaluateAll(buttons =>
+      buttons.filter(button => getComputedStyle(button).opacity === "1").length), 1);
+    await row.getByRole("button", { name: "应用", exact: true }).click();
+    assert.equal(await trigger.getAttribute("title"), id + "（" + id + " · demo）");
     await page.getByText("Pods", { exact: true }).first().click();
     await page.getByText("checkout", { exact: true }).first().click();
     await page.getByText("当前日志", { exact: true }).first().click();

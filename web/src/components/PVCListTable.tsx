@@ -1,7 +1,6 @@
 import React, { useRef } from "react";
 import type { AuditedActionConfirmRequest } from "./AuditReasonDialog";
 import { ResizableTh } from "./ResizableTh";
-import { ResourceSortArrows } from "./ResourceSortArrows";
 import {
   isPvcSortableColumnKey,
   type ResourceListSortState,
@@ -207,15 +206,10 @@ export function PVCListTable({
               <ResizableTh
                 key={k}
                 label={PVC_COLUMN_LABELS[k]}
-                sortTrailing={
-                  sk != null && isPvcSortableColumnKey(sk) ? (
-                    <ResourceSortArrows
-                      activeDirection={listSort?.key === sk ? listSort.direction : null}
-                      onPickAsc={() => setListSort({ key: sk, direction: "asc" })}
-                      onPickDesc={() => setListSort({ key: sk, direction: "desc" })}
-                    />
-                  ) : undefined
-                }
+                sort={sk != null && isPvcSortableColumnKey(sk) ? {
+                  direction: listSort?.key === sk ? listSort.direction : null,
+                  onChange: (direction) => setListSort({ key: sk, direction }),
+                } : undefined}
                 width={columnWidths[k] ?? PVC_COLUMN_DEFAULTS[k]}
                 thBase={thStyle}
                 onResizeStart={beginResize(k)}

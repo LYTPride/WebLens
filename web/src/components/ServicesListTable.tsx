@@ -17,7 +17,6 @@ import {
   secondaryExpandTdBase,
 } from "./SecondaryExpandTable";
 import { ResizableTh } from "./ResizableTh";
-import { ResourceSortArrows } from "./ResourceSortArrows";
 import {
   isServiceSortableColumnKey,
   type ResourceListSortState,
@@ -213,15 +212,10 @@ export function ServicesListTable({
               <ResizableTh
                 key={k}
                 label={SERVICE_COLUMN_LABELS[k]}
-                sortTrailing={
-                  sk != null && isServiceSortableColumnKey(sk) ? (
-                    <ResourceSortArrows
-                      activeDirection={listSort?.key === sk ? listSort.direction : null}
-                      onPickAsc={() => setListSort({ key: sk, direction: "asc" })}
-                      onPickDesc={() => setListSort({ key: sk, direction: "desc" })}
-                    />
-                  ) : undefined
-                }
+                sort={sk != null && isServiceSortableColumnKey(sk) ? {
+                  direction: listSort?.key === sk ? listSort.direction : null,
+                  onChange: (direction) => setListSort({ key: sk, direction }),
+                } : undefined}
                 width={columnWidths[k] ?? SERVICE_COLUMN_DEFAULTS[k]}
                 thBase={thStyle}
                 onResizeStart={beginResize(k)}

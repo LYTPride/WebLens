@@ -71,7 +71,6 @@ import { canInScope, scopeAccessRole, scopeRoleLabel } from "../auth/permissions
 import { ResourceTable, type Column } from "../components/ResourceTable";
 import { BottomPanel, type PanelTab } from "../components/BottomPanel";
 import { ResizableTh } from "../components/ResizableTh";
-import { ResourceSortArrows } from "../components/ResourceSortArrows";
 import { SelectionHeaderCell } from "../components/SelectionHeaderCell";
 import {
   sortByState,
@@ -801,12 +800,12 @@ export const App: React.FC = () => {
   const { auth } = useAuth();
   const isAdmin = auth?.user.role === "admin";
   const [clusters, setClusters] = useState<ClusterSummary[]>([]);
-  /** 集群下拉当前选中的集群（待应用） */
+  /** 当前命名空间列表所属集群 */
   const [activeClusterId, setActiveClusterId] = useState<string | null>(null);
   /** 实际用于加载数据的集群（点击「应用」后才生效） */
   const [effectiveClusterId, setEffectiveClusterId] = useState<string | null>(null);
   const [namespaces, setNamespaces] = useState<string[]>([]);
-  /** 命名空间下拉当前选中的命名空间（待应用） */
+  /** 命名空间列表当前选择 */
   const [activeNamespace, setActiveNamespace] = useState<string>(ALL_NAMESPACES);
   /** 实际用于加载数据的命名空间（点击「应用」后才生效） */
   const [effectiveNamespace, setEffectiveNamespace] = useState<string>(ALL_NAMESPACES);
@@ -899,8 +898,6 @@ export const App: React.FC = () => {
   const deploymentMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const statefulsetMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const ingressMenuTriggerRef = useRef<HTMLButtonElement>(null);
-  /** 作用域选择：当前选中（待应用）与已应用 */
-  const [activeComboId, setActiveComboId] = useState<string | null>(null);
   const [effectiveComboId, setEffectiveComboId] = useState<string | null>(null);
   const effectiveScopeAccessRole = scopeAccessRole(auth, effectiveComboId);
   const canResourceWrite = canInScope(auth, effectiveComboId, "resource.write");
@@ -1389,9 +1386,6 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (auth?.user.role !== "user") return;
     const allowed = new Set((auth.scopes || []).map((scope) => scope.id));
-    if (activeComboId && !allowed.has(activeComboId)) {
-      setActiveComboId(null);
-    }
     if (effectiveComboId && !allowed.has(effectiveComboId)) {
       setEffectiveComboId(null);
       setEffectiveClusterId(null);
@@ -1401,7 +1395,7 @@ export const App: React.FC = () => {
       clearScopeData();
       setToastMessage("当前作用域授权已变更，请重新选择");
     }
-  }, [activeComboId, auth?.user.role, auth?.scopes, effectiveComboId, clearScopeData]);
+  }, [auth?.user.role, auth?.scopes, effectiveComboId, clearScopeData]);
 
   useEffect(() => {
     if (!auth || auth.user.role !== "user") return;
@@ -2472,17 +2466,16 @@ export const App: React.FC = () => {
     }
   };
 
-  /** 应用当前选中的作用域预设，内部仍然映射为 effectiveClusterId / effectiveNamespace */
-  const applyClusterAndNamespace = () => {
-    if (!activeComboId) {
-      setError("请先选择一个作用域后再点击「应用」");
-      return;
-    }
-    const combo = clusterCombos.find((c) => c.id === activeComboId);
-    if (!combo) {
-      setError("当前选择的作用域已不存在，请重新选择");
-      return;
-    }
+  const currentScope = clusterCombos.find(combo => combo.id === effectiveComboId);
+  const clusterName = clusters.find(cluster => cluster.id === effectiveClusterId)?.name ?? effectiveClusterId;
+  const scopeLocation = `${clusterName} · ${effectiveNamespace || "所有命名空间"}`;
+  const scopeLabel = !effectiveClusterId ? "请选择作用域"
+    : currentScope?.alias ? `${currentScope.alias}（${scopeLocation}）` : scopeLocation;
+
+  const applyClusterAndNamespace = (combo: ClusterCombo) => {
+    setClusterDropdownOpen(false);
+    setClusterSearchKeyword("");
+    clusterScopeTriggerRef.current?.focus();
     const nsToApply = combo.namespace || ALL_NAMESPACES;
     if (combo.clusterId !== effectiveClusterId || nsToApply !== effectiveNamespace) clearScopeData();
     setApplyingSelection(true);
@@ -2631,7 +2624,7 @@ export const App: React.FC = () => {
       .catch((err: any) => {
         const status = err?.response?.status;
         const backendMsg = err?.response?.data?.error;
-        if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+        if (status === 404) setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
         else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
         else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
         else setError(err?.message || "加载失败，请稍后重试");
@@ -3074,7 +3067,7 @@ export const App: React.FC = () => {
           ) {
             setError("当前命名空间在该集群中不存在或不可访问，请检查并重新应用作用域。");
           } else if (status === 404) {
-            setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+            setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
           } else if (status === 500 && backendMsg) {
             setError(`集群 API 调用失败：${backendMsg}`);
           } else if (status === 500) {
@@ -3190,7 +3183,7 @@ export const App: React.FC = () => {
           const status = err?.response?.status;
           setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+          if (status === 404) setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
           else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
           else setError(err?.message || "加载失败，请稍后重试");
@@ -3302,7 +3295,7 @@ export const App: React.FC = () => {
           const status = err?.response?.status;
           setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+          if (status === 404) setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
           else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
           else setError(err?.message || "加载失败，请稍后重试");
@@ -3414,7 +3407,7 @@ export const App: React.FC = () => {
           const status = err?.response?.status;
           setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+          if (status === 404) setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
           else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
           else setError(err?.message || "加载失败，请稍后重试");
@@ -3525,7 +3518,7 @@ export const App: React.FC = () => {
           const status = err?.response?.status;
           setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+          if (status === 404) setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
           else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
           else setError(err?.message || "加载失败，请稍后重试");
@@ -3637,7 +3630,7 @@ export const App: React.FC = () => {
           const status = err?.response?.status;
           setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+          if (status === 404) setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
           else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
           else setError(err?.message || "加载失败，请稍后重试");
@@ -3749,7 +3742,7 @@ export const App: React.FC = () => {
           const status = err?.response?.status;
           setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+          if (status === 404) setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
           else if (status === 403) setError("当前账号没有 list configmaps 权限");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
           else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
@@ -3862,7 +3855,7 @@ export const App: React.FC = () => {
           const status = err?.response?.status;
           setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+          if (status === 404) setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
           else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
           else setError(err?.message || "加载失败，请稍后重试");
@@ -3994,7 +3987,7 @@ export const App: React.FC = () => {
           }
           const status = err?.response?.status;
           const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+          if (status === 404) setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
           else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
           else setError(err?.message || "加载失败，请稍后重试");
@@ -5177,7 +5170,122 @@ export const App: React.FC = () => {
         <div className="wl-product-brand" aria-label="云镜智能体">
           <CloudScopeLogo size={32} className="wl-product-brand__logo" />
           <span className="wl-product-brand__name">云镜智能体</span>
+          {!noAuthorizedScopes && (
+            <button
+              type="button"
+              className="wl-header-settings-action"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              aria-controls="resource-sidebar"
+              aria-expanded={!sidebarCollapsed}
+              aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+              title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+            >
+              <svg className="wl-header-settings-action__icon" aria-hidden="true" viewBox="0 0 24 24"
+                fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2" y="3" width="20" height="18" rx="3" />
+                <path d="M9 3v18" />
+                <path d={sidebarCollapsed ? "m14 9 3 3-3 3" : "m17 9-3 3 3 3"} />
+              </svg>
+            </button>
+          )}
         </div>
+        {!noAuthorizedScopes && (
+          <div className="wl-scope-bar">
+            <button
+              ref={clusterScopeTriggerRef}
+              type="button"
+              className="wl-scope-trigger"
+              aria-expanded={clusterDropdownOpen}
+              title={scopeLabel}
+              onClick={() => {
+                setClusterDropdownOpen(true);
+                if (!reloading) void reloadClusters();
+              }}
+            >
+              <span>{scopeLabel}</span>
+              <span aria-hidden>▾</span>
+            </button>
+            {effectiveComboId && effectiveScopeAccessRole && (
+              <span
+                title={
+                  isEffectiveScopeReadOnly
+                    ? "只读角色可查看资源、Logs 与 YAML，但不能编辑、删除、重启、扩缩容或打开 Shell"
+                    : "当前作用域允许读写操作，最终仍受 Kubernetes RBAC 限制"
+                }
+                style={{
+                  display: "inline-flex",
+                  marginLeft: 8,
+                  padding: "2px 7px",
+                  borderRadius: 999,
+                  border: `1px solid ${isEffectiveScopeReadOnly ? "var(--wl-pill-info-border)" : "var(--wl-pill-success-border)"}`,
+                  background: isEffectiveScopeReadOnly ? "var(--wl-pill-info-bg)" : "var(--wl-pill-success-bg)",
+                  color: isEffectiveScopeReadOnly ? "var(--wl-pill-info-text)" : "var(--wl-pill-success-text)",
+                  fontSize: 11,
+                  fontWeight: 700,
+                }}
+              >
+                {scopeRoleLabel(effectiveScopeAccessRole)}
+              </span>
+            )}
+            {clusterDropdownOpen && (
+              <SearchableDropdownPanelPortal
+                onClose={() => setClusterDropdownOpen(false)}
+                triggerRef={clusterScopeTriggerRef}
+                minWidthPx={280}
+                panelStyle={{ width: "min(92vw, 620px)", maxWidth: "92vw" }}
+                repositionKey={`${clusterSearchKeyword}:${clusterComboDropdownFiltered.length}`}
+                autoFocusInputRef={clusterComboSearchRef}
+                autoFocusSelectAllIfNonEmpty
+              >
+                <div style={WL_SEARCHABLE_DROPDOWN_SEARCH_MARGIN_STYLE}>
+                  <ClearableSearchInput
+                    ref={clusterComboSearchRef}
+                    value={clusterSearchKeyword}
+                    onChange={setClusterSearchKeyword}
+                    placeholder="搜索 kubeconfig 文件名 / 命名空间 / 作用域别名关键字"
+                    style={{ width: "100%", boxSizing: "border-box" }}
+                    inputStyle={WL_SEARCHABLE_DROPDOWN_INPUT_STYLE}
+                  />
+                </div>
+                <div style={WL_SEARCHABLE_DROPDOWN_SCROLL_PORTAL_STYLE}>
+                  {clusterCombos.length === 0 && (
+                    <div style={{ padding: 12, fontSize: 12, color: "var(--wl-text-label)" }}>
+                      暂未添加作用域，请先在右上角「平台配置 · 集群作用域设置」中添加。
+                    </div>
+                  )}
+                  {clusterCombos.length > 0 && clusterComboDropdownFiltered.length === 0 && (
+                    <div style={{ padding: 12, fontSize: 12, color: "var(--wl-text-label)" }}>
+                      无匹配作用域，请调整关键字。
+                    </div>
+                  )}
+                  {clusterComboDropdownFiltered.map((combo) => {
+                    const cluster = clusters.find((c) => c.id === combo.clusterId);
+                    const fileName = cluster
+                      ? kubeconfigDisplayFileName(cluster.filePath)
+                      : `集群未找到：${combo.clusterId}`;
+                    const ns = combo.namespace;
+                    const name = cluster?.name ?? combo.clusterId;
+                    const right = combo.alias
+                      ? `${combo.alias} · ${name} · ${ns}`
+                      : `${name} · ${ns}`;
+                    const selected = combo.id === effectiveComboId;
+                    return (
+                      <div key={combo.id} aria-current={selected || undefined}
+                        className={`wl-scope-row wl-searchable-dropdown-row${selected ? " wl-searchable-dropdown-row--selected" : ""}`}>
+                        <span title={fileName}>{fileName}</span>
+                        <span title={right}>{right}</span>
+                        <button type="button" className="wl-scope-apply" disabled={!cluster}
+                          onClick={() => applyClusterAndNamespace(combo)}>
+                          应用
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </SearchableDropdownPanelPortal>
+            )}
+          </div>
+        )}
         <div
           className="wl-header-tray"
           style={{
@@ -5888,25 +5996,10 @@ export const App: React.FC = () => {
       ) : (
       <>
       <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
-        {/* 左侧边栏：全宽导航 + 右缘中部绝对定位凸耳把手；收起时仅窄槽+工作区底，无整列侧栏色条 */}
-        <div
-          className="wl-sidebar-rail"
-          data-collapsed={sidebarCollapsed ? "true" : "false"}
-        >
+        <div id="resource-sidebar" className="wl-sidebar-rail" data-collapsed={sidebarCollapsed}>
           <div className="wl-sidebar-rail__nav" aria-hidden={sidebarCollapsed}>
             <Sidebar currentView={currentView} onSelect={(view) => navigate(view, null)} edge="rail" />
           </div>
-          <button
-            type="button"
-            className="wl-sidebar-grip"
-            onClick={() => setSidebarCollapsed((v) => !v)}
-            aria-expanded={!sidebarCollapsed}
-            aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
-          >
-            <span className="wl-sidebar-grip__chevron" aria-hidden>
-              {"<"}
-            </span>
-          </button>
         </div>
 
         <main
@@ -5914,7 +6007,7 @@ export const App: React.FC = () => {
             flex: 1,
             minWidth: 0,
             minHeight: 0,
-            padding: 20,
+            padding: "12px var(--wl-list-inset) 20px",
             position: "relative",
             zIndex: 1,
             pointerEvents: "auto",
@@ -5923,9 +6016,7 @@ export const App: React.FC = () => {
             overflow: "hidden",
           }}
         >
-          {/* 顶部固定的“集群与命名空间”区 */}
-          <div style={{ flexShrink: 0, marginBottom: 12 }}>
-            <h2 style={{ fontSize: 16, margin: 0, marginBottom: 8 }}>集群与命名空间</h2>
+          <div style={{ flexShrink: 0 }}>
             {loading && <div>加载中...</div>}
             {error &&
               !(currentView === "nodes" && nodesPermissionDenied) && (
@@ -5936,179 +6027,6 @@ export const App: React.FC = () => {
             )}
             {!loading && clusters.length > 0 && (
               <>
-                {/* 作用域选择：选中预设的「集群 + 命名空间」 */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "flex-start",
-                    gap: 8,
-                    marginBottom: 8,
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <span style={{ fontSize: 14, color: "var(--wl-text-label)" }}>作用域选择：</span>
-                  <div style={{ position: "relative" }}>
-                    <button
-                      ref={clusterScopeTriggerRef}
-                      type="button"
-                      onClick={() => setClusterDropdownOpen((o) => !o)}
-                      style={{
-                        padding: "6px 12px",
-                        borderRadius: 6,
-                        border: "1px solid var(--wl-border-subtle)",
-                        backgroundColor: "var(--wl-bg-elevated)",
-                        color: "var(--wl-text-primary)",
-                        fontSize: 13,
-                        minWidth: 260,
-                        textAlign: "left",
-                        cursor: "pointer",
-                      }}
-                    >
-                      {activeComboId
-                        ? (() => {
-                            const combo = clusterCombos.find((c) => c.id === activeComboId);
-                            if (!combo) return "请选择作用域";
-                            const cluster = clusters.find((cl) => cl.id === combo.clusterId);
-                            const name = cluster?.name ?? combo.clusterId;
-                            const ns = combo.namespace;
-                            return combo.alias ? `${combo.alias}（${name} · ${ns}）` : `${name} · ${ns}`;
-                          })()
-                        : "请选择作用域"}
-                    </button>
-                    {clusterDropdownOpen && (
-                    <SearchableDropdownPanelPortal
-                      onClose={() => setClusterDropdownOpen(false)}
-                      triggerRef={clusterScopeTriggerRef}
-                      minWidthPx={320}
-                      panelStyle={{ maxWidth: "min(92vw, 520px)" }}
-                      repositionKey={`${clusterSearchKeyword}:${clusterComboDropdownFiltered.length}`}
-                      autoFocusInputRef={clusterComboSearchRef}
-                      autoFocusSelectAllIfNonEmpty
-                    >
-                      <div style={WL_SEARCHABLE_DROPDOWN_SEARCH_MARGIN_STYLE}>
-                        <ClearableSearchInput
-                          ref={clusterComboSearchRef}
-                          value={clusterSearchKeyword}
-                          onChange={setClusterSearchKeyword}
-                          placeholder="搜索 kubeconfig 文件名 / 命名空间 / 作用域别名关键字"
-                          style={{ width: "100%", boxSizing: "border-box" }}
-                          inputStyle={WL_SEARCHABLE_DROPDOWN_INPUT_STYLE}
-                        />
-                      </div>
-                      <div style={WL_SEARCHABLE_DROPDOWN_SCROLL_PORTAL_STYLE}>
-                        {clusterCombos.length === 0 && (
-                          <div style={{ padding: 12, fontSize: 12, color: "var(--wl-text-label)" }}>
-                            暂未添加作用域，请先在右上角「平台配置 · 集群作用域设置」中添加。
-                          </div>
-                        )}
-                        {clusterCombos.length > 0 && clusterComboDropdownFiltered.length === 0 && (
-                          <div style={{ padding: 12, fontSize: 12, color: "var(--wl-text-label)" }}>
-                            无匹配作用域，请调整关键字。
-                          </div>
-                        )}
-                        {clusterComboDropdownFiltered.map((combo, idx, arr) => {
-                          const cluster = clusters.find((c) => c.id === combo.clusterId);
-                          const fileName = cluster
-                            ? kubeconfigDisplayFileName(cluster.filePath)
-                            : `集群未找到：${combo.clusterId}`;
-                          const ns = combo.namespace;
-                          const name = cluster?.name ?? combo.clusterId;
-                          const right = combo.alias
-                            ? `${combo.alias} · ${name} · ${ns}`
-                            : `${name} · ${ns}`;
-                          return (
-                            <SearchableDropdownTwoColumnRow
-                              key={combo.id}
-                              left={fileName}
-                              right={right}
-                              selected={combo.id === activeComboId}
-                              borderBottom={idx < arr.length - 1}
-                              onClick={() => {
-                                setActiveComboId(combo.id);
-                                setClusterDropdownOpen(false);
-                                setClusterSearchKeyword("");
-                              }}
-                            />
-                          );
-                        })}
-                      </div>
-                    </SearchableDropdownPanelPortal>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={applyClusterAndNamespace}
-                    style={{
-                      padding: "6px 12px",
-                      borderRadius: 6,
-                      border: "1px solid var(--wl-border-strong)",
-                      backgroundColor: "var(--wl-bg-control)",
-                      color: "var(--wl-text-primary)",
-                      cursor: !activeComboId ? "not-allowed" : "pointer",
-                      fontSize: 13,
-                    }}
-                    title="点击后，选中的作用域才会真正生效"
-                    disabled={!activeComboId}
-                  >
-                    应用
-                  </button>
-                  <button
-                    type="button"
-                    onClick={reloadClusters}
-                    disabled={reloading}
-                    style={{
-                      padding: "6px 10px",
-                      borderRadius: 6,
-                      border: "1px solid var(--wl-border-subtle)",
-                      backgroundColor: reloading ? "var(--wl-bg-button-disabled)" : "var(--wl-bg-elevated)",
-                      color: "var(--wl-text-primary)",
-                      cursor: reloading ? "not-allowed" : "pointer",
-                      fontSize: 13,
-                    }}
-                    title="当 kubeconfig 目录增删改后，点击手动刷新"
-                  >
-                    {reloading ? "刷新中..." : "刷新集群列表"}
-                  </button>
-                </div>
-
-                <div style={{ fontSize: 12, color: "var(--wl-text-muted)", marginBottom: 12 }}>
-                  集群与命名空间 · 当前：
-                  {effectiveComboId
-                    ? (() => {
-                        const combo = clusterCombos.find((c) => c.id === effectiveComboId);
-                        if (!combo) return "未应用";
-                        const cluster = clusters.find((c) => c.id === combo.clusterId);
-                        const name = cluster?.name ?? combo.clusterId;
-                        const ns = combo.namespace;
-                        return combo.alias ? `${combo.alias}（${name} · ${ns}）` : `${name} · ${ns}`;
-                      })()
-                    : "未应用"}
-                  {" "}（仅点击「应用」后才生效）
-                  {effectiveComboId && effectiveScopeAccessRole && (
-                    <span
-                      title={
-                        isEffectiveScopeReadOnly
-                          ? "只读角色可查看资源、Logs 与 YAML，但不能编辑、删除、重启、扩缩容或打开 Shell"
-                          : "当前作用域允许读写操作，最终仍受 Kubernetes RBAC 限制"
-                      }
-                      style={{
-                        display: "inline-flex",
-                        marginLeft: 8,
-                        padding: "2px 7px",
-                        borderRadius: 999,
-                        border: `1px solid ${isEffectiveScopeReadOnly ? "var(--wl-pill-info-border)" : "var(--wl-pill-success-border)"}`,
-                        background: isEffectiveScopeReadOnly ? "var(--wl-pill-info-bg)" : "var(--wl-pill-success-bg)",
-                        color: isEffectiveScopeReadOnly ? "var(--wl-pill-info-text)" : "var(--wl-pill-success-text)",
-                        fontSize: 11,
-                        fontWeight: 700,
-                      }}
-                    >
-                      {scopeRoleLabel(effectiveScopeAccessRole)}
-                    </span>
-                  )}
-                </div>
-
                 <div
                   style={{
                     display: "flex",
@@ -6579,15 +6497,10 @@ export const App: React.FC = () => {
                             <ResizableTh
                               key={key}
                               label={label}
-                              sortTrailing={
-                                isPodSortableColumnKey(key) ? (
-                                  <ResourceSortArrows
-                                    activeDirection={podsListSort?.key === key ? podsListSort.direction : null}
-                                    onPickAsc={() => setPodsListSort({ key, direction: "asc" })}
-                                    onPickDesc={() => setPodsListSort({ key, direction: "desc" })}
-                                  />
-                                ) : undefined
-                              }
+                              sort={isPodSortableColumnKey(key) ? {
+                                direction: podsListSort?.key === key ? podsListSort.direction : null,
+                                onChange: (direction) => setPodsListSort({ key, direction }),
+                              } : undefined}
                               width={w}
                               thBase={thStyle}
                               onResizeStart={beginResizePod(key)}
@@ -6916,17 +6829,10 @@ export const App: React.FC = () => {
                           <ResizableTh
                             key={key}
                             label={label}
-                            sortTrailing={
-                              isDeploymentSortableColumnKey(key) ? (
-                                <ResourceSortArrows
-                                  activeDirection={
-                                    deploymentsListSort?.key === key ? deploymentsListSort.direction : null
-                                  }
-                                  onPickAsc={() => setDeploymentsListSort({ key, direction: "asc" })}
-                                  onPickDesc={() => setDeploymentsListSort({ key, direction: "desc" })}
-                                />
-                              ) : undefined
-                            }
+                            sort={isDeploymentSortableColumnKey(key) ? {
+                              direction: deploymentsListSort?.key === key ? deploymentsListSort.direction : null,
+                              onChange: (direction) => setDeploymentsListSort({ key, direction }),
+                            } : undefined}
                             width={deployColumnWidths[key] ?? DEPLOY_COLUMN_DEFAULTS[key]}
                             thBase={thStyle}
                             onResizeStart={beginResizeDeploy(key)}
@@ -7247,17 +7153,10 @@ export const App: React.FC = () => {
                           <ResizableTh
                             key={key}
                             label={label}
-                            sortTrailing={
-                              isStatefulSetSortableColumnKey(key) ? (
-                                <ResourceSortArrows
-                                  activeDirection={
-                                    statefulsetsListSort?.key === key ? statefulsetsListSort.direction : null
-                                  }
-                                  onPickAsc={() => setStatefulsetsListSort({ key, direction: "asc" })}
-                                  onPickDesc={() => setStatefulsetsListSort({ key, direction: "desc" })}
-                                />
-                              ) : undefined
-                            }
+                            sort={isStatefulSetSortableColumnKey(key) ? {
+                              direction: statefulsetsListSort?.key === key ? statefulsetsListSort.direction : null,
+                              onChange: (direction) => setStatefulsetsListSort({ key, direction }),
+                            } : undefined}
                             width={stsColumnWidths[key] ?? STS_COLUMN_DEFAULTS[key]}
                             thBase={thStyle}
                             onResizeStart={beginResizeSts(key)}
@@ -8048,17 +7947,10 @@ export const App: React.FC = () => {
                             <ResizableTh
                               key={k}
                               label={INGRESS_COLUMN_LABELS[k]}
-                              sortTrailing={
-                                sk != null && isIngressSortableColumnKey(sk) ? (
-                                  <ResourceSortArrows
-                                    activeDirection={
-                                      ingressesListSort?.key === sk ? ingressesListSort.direction : null
-                                    }
-                                    onPickAsc={() => setIngressesListSort({ key: sk, direction: "asc" })}
-                                    onPickDesc={() => setIngressesListSort({ key: sk, direction: "desc" })}
-                                  />
-                                ) : undefined
-                              }
+                              sort={sk != null && isIngressSortableColumnKey(sk) ? {
+                                direction: ingressesListSort?.key === sk ? ingressesListSort.direction : null,
+                                onChange: (direction) => setIngressesListSort({ key: sk, direction }),
+                              } : undefined}
                               width={ingressColumnWidths[k] ?? INGRESS_COLUMN_DEFAULTS[k]}
                               thBase={thStyle}
                               onResizeStart={beginResizeIngress(k)}
