@@ -132,7 +132,7 @@ export type ServicesListTableProps = {
   setRowBusyKey: (k: string | null) => void;
   openDescribe: (svc: ServiceListRow) => void;
   openEditTab: (svc: ServiceListRow) => void;
-  jumpToPods: (name: string) => void;
+  jumpToPods: (name: string, namespace: string, uid?: string) => void;
   copyName: (name: string) => void;
   setActionConfirm: (request: AuditedActionConfirmRequest) => void;
   onDeletedOne: (ns: string, name: string) => void;
@@ -593,7 +593,7 @@ export function ServicesListTable({
                                   <ResourceJumpChip
                                     label="Pods"
                                     compact
-                                    onClick={() => jumpToPods(er.podName)}
+                                    onClick={() => jumpToPods(er.podName, ns, er.podUid)}
                                     title="打开 Pods 列表并过滤"
                                   />
                                 ) : (

@@ -1492,3 +1492,17 @@ th.wl-table-select-th input[type="checkbox"] {
   font-size: 13px;
   line-height: 1.5;
 }
+
+.wl-context {
+  color: var(--wl-text-secondary);
+  border: 1px solid var(--wl-border-subtle);
+  background: var(--wl-bg-control);
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.65;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+.wl-context strong { color: var(--wl-text-primary); }
+.wl-diagnostic-row { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--wl-border-subtle); }
+.wl-diagnostic-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 5px; }

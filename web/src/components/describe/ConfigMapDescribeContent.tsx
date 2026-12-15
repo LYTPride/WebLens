@@ -126,7 +126,7 @@ export type ConfigMapDescribeContentProps = {
   pods: Pod[];
   ageLabel: string;
   onCopyName: (name: string) => void;
-  onJumpPods?: (podName: string) => void;
+  onJumpPods?: (podName: string, namespace?: string, uid?: string) => void;
 };
 
 export function ConfigMapDescribeContent({
@@ -186,7 +186,7 @@ export function ConfigMapDescribeContent({
                     <td style={miniTd}>{ref.keyName || ref.volumeName || "—"}</td>
                     <td style={miniTd}>
                       {ref.kind === "Pod" && onJumpPods ? (
-                        <ResourceJumpChip label="Pods" compact onClick={() => onJumpPods(ref.name)} title="打开 Pods 列表并过滤" />
+                        <ResourceJumpChip label="Pods" compact onClick={() => onJumpPods(ref.name, ref.namespace, ref.uid)} title="打开 Pods 列表并过滤" />
                       ) : (
                         "—"
                       )}

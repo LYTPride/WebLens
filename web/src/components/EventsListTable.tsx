@@ -118,7 +118,7 @@ export type EventsListTableProps = {
   totalWidth: number;
   listAgeNow: number;
   openDescribe: (row: EventSortRow) => void;
-  onJumpToResource: (involvedKind: string | undefined, nameFilter: string) => void;
+  onJumpToResource: (involvedKind: string | undefined, nameFilter: string, namespace?: string, uid?: string) => void;
   nodesNavBlocked?: boolean;
 };
 
@@ -275,7 +275,7 @@ export function EventsListTable({
                         }
                         onClick={() => {
                           if (view === "nodes" && nodesNavBlocked) return;
-                          onJumpToResource(row.involvedObject?.kind, filterName);
+                          onJumpToResource(row.involvedObject?.kind, filterName, row.involvedObject?.namespace ?? row.metadata?.namespace, row.involvedObject?.uid);
                         }}
                       />
                     ) : null}

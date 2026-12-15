@@ -20,6 +20,7 @@ export interface PanelTab {
   title: string;
   /** 该 Pod 的容器列表（用于 Logs 容器下拉） */
   containers: string[];
+  logSource?: { previous: boolean };
   /** edit 标签：YAML 资源类型，默认 pod */
   yamlKind?: "pod" | "deployment" | "statefulset" | "ingress" | "service" | "pvc" | "node" | "configmap";
   /** Viewer 打开的 YAML 标签只允许查看。 */
@@ -276,6 +277,12 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
         tabIndex={0}
         onMouseDown={handleDragStart}
         onClick={() => minimized && onMinimizedChange(false)}
+        onKeyDown={e => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onMinimizedChange(!minimized);
+          }
+        }}
         style={{
           height: 8,
           cursor: minimized ? "pointer" : "ns-resize",
@@ -333,12 +340,10 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
             <div
               key={t.id}
               ref={activeTabId === t.id ? activeTabRef : undefined}
-              role="button"
-              tabIndex={0}
               className={`wl-bottom-panel-tab${activeTabId === t.id ? " wl-bottom-panel-tab--active" : ""}`}
-              onClick={() => onActiveTab(t.id)}
             >
-              <span>
+              <button type="button" aria-pressed={activeTabId === t.id} onClick={() => onActiveTab(t.id)}
+                style={{ border: 0, background: "none", padding: 0, font: "inherit", color: "inherit", cursor: "pointer" }}>
                 {dirtyIds.has(t.id) && <span title="未保存">● </span>}
                 {t.clusterId} / {t.namespace || "集群级"} · {t.type === "shell"
                   ? `Shell: ${t.title}`
@@ -349,7 +354,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
                       : t.type === "config-editor"
                         ? `Config Editor: ${t.pod}`
                       : t.title}
-              </span>
+              </button>
               <button
                 type="button"
                 onClick={(e) => {
@@ -595,6 +600,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
                   podName={tab.pod}
                   container={tab.container}
                   containers={tab.containers}
+                  source={tab.logSource}
                   onClose={() => onCloseTab(tab.id)}
                   isActive={activeTabId === tab.id}
                 />

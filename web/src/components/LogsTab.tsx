@@ -10,6 +10,7 @@ interface LogsTabProps {
   podName: string;
   container: string;
   containers: string[];
+  source?: { previous: boolean };
   onClose?: () => void;
   /** 仅当标签激活时才建立日志流，避免与 Watch 等长连接争抢导致长时间等待 */
   isActive?: boolean;
@@ -21,6 +22,7 @@ export const LogsTab: React.FC<LogsTabProps> = ({
   podName,
   container,
   containers,
+  source,
   isActive = true,
 }) => {
   const [buffer, setBuffer] = useState<LogBuffer>({ content: "", truncated: false });
@@ -32,7 +34,11 @@ export const LogsTab: React.FC<LogsTabProps> = ({
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
   const [currentContainer, setCurrentContainer] = useState(container);
   const [error, setError] = useState<string | null>(null);
-  const [showPrevious, setShowPrevious] = useState(false);
+  const [showPrevious, setShowPrevious] = useState(source?.previous ?? false);
+  useEffect(() => {
+    setCurrentContainer(container);
+    setShowPrevious(source?.previous ?? false);
+  }, [source, container]);
   const [showTimestamps, setShowTimestamps] = useState(false);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
   const [loadedAllHistory, setLoadedAllHistory] = useState(false);

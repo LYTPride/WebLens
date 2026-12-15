@@ -1,3 +1,8 @@
+import { OperationProgress } from "../components/OperationProgress";
+import { deploymentOperation, type Operation } from "../utils/operationProgress";
+import { PodDiagnostics } from "../components/describe/PodDiagnostics";
+import { podTimeline } from "../utils/podDiagnostics";
+import { locate, ownedPods, type WorkloadFilter, type ResourceTarget } from "../utils/resourceNavigation";
 import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ClusterSummary,
@@ -49,7 +54,6 @@ import {
   fetchConfigMapDescribe,
   fetchConfigMapYaml,
   deleteConfigMap,
-  batchDeleteConfigMaps,
   exportConfigMapsYaml,
   type ConfigMap,
   type ConfigMapDescribe,
@@ -670,6 +674,10 @@ const clusterComboTextEllipsisStyle: React.CSSProperties = {
   whiteSpace: "nowrap",
 };
 
+function sortActions<T>(value: T | null, set: (value: T | null) => void) {
+  return { active: !!value, reset: () => set(null), restore: () => set(value) };
+}
+
 type K8sItem = { metadata: { name: string; namespace?: string; uid?: string }; [k: string]: unknown };
 
 /** Deployment 列表行（来自 K8s List API 的 item） */
@@ -818,8 +826,12 @@ export const App: React.FC = () => {
   const [ingressAuxServices, setIngressAuxServices] = useState<K8sItem[]>([]);
   const [ingressServiceIssue, setIngressServiceIssue] = useState("加载中");
   const [podListIssue, setPodListIssue] = useState("加载中");
+  const [operations, setOperations] = useState<Operation[]>([]);
+  const [connection, setConnection] = useState("连接中");
+  const [lastSync, setLastSync] = useState<number>();
+  const [snapshotIssue, setSnapshotIssue] = useState("");
   const [podWatchIssue, setPodWatchIssue] = useState("");
-  const [ingressPodFilter, setIngressPodFilter] = useState<IngressPodFilter | null>(null);
+  const [podFilter, setPodFilter] = useState<IngressPodFilter | WorkloadFilter | null>(null);
   const endpointsWatchCancelRef = useRef<(() => void) | null>(null);
   const [resourceLoading, setResourceLoading] = useState(false);
   const [deploymentLoading, setDeploymentLoading] = useState(false);
@@ -913,6 +925,7 @@ export const App: React.FC = () => {
   const [eventsListNonce, setEventsListNonce] = useState(0);
   const [nodesListNonce, setNodesListNonce] = useState(0);
   /** Deployment / StatefulSet Scale 弹窗 */
+  const [confirmZero, setConfirmZero] = useState(false);
   const [deployScaleModal, setDeployScaleModal] = useState<{
     clusterId: string;
     namespace: string;
@@ -931,6 +944,7 @@ export const App: React.FC = () => {
   const deployTableHeaderSelectRef = useRef<HTMLInputElement>(null);
   const [batchScaleKeys, setBatchScaleKeys] = useState<string[]>([]);
   const [batchConfirm, setBatchConfirm] = useState<(BatchAction & {
+    failure?: string;
     clusterId: string;
     auditReason: string;
   }) | null>(null);
@@ -942,7 +956,7 @@ export const App: React.FC = () => {
     description?: string;
     items: string[];
     variant: "danger" | "primary";
-    onConfirm: () => Promise<void>;
+    onConfirm: (reason: string) => Promise<void>;
   } | null>(null);
   const [auditReasonRequest, setAuditReasonRequest] = useState<{
     actionLabel: string;
@@ -962,18 +976,8 @@ export const App: React.FC = () => {
 
   const openAuditedActionConfirm = useCallback((request: AuditedActionConfirmRequest) => {
     if (!effectiveClusterId) return;
-    requestAuditReason(
-      request.variant === "danger" ? "删除" : "重启",
-      request.items,
-      (auditReason) => {
-        setActionConfirm({
-          ...request,
-          clusterId: effectiveClusterId,
-          onConfirm: () => request.onConfirm(auditReason),
-        });
-      },
-    );
-  }, [requestAuditReason, effectiveClusterId]);
+    setActionConfirm({ ...request, clusterId: effectiveClusterId });
+  }, [effectiveClusterId]);
 
   const openAuditedBatchConfirm = useCallback((request: BatchAction) => {
     if (!effectiveClusterId || !canResourceWrite || request.keys.length === 0) return;
@@ -1187,10 +1191,24 @@ export const App: React.FC = () => {
         clusterId: string;
         namespace: string;
         name: string;
+        uid?: string;
       }
     | { kind: "event"; clusterId: string; row: EventSortRow }
     | null
   >(null);
+  const [exactTarget, setExactTarget] = useState<ResourceTarget | null>(null);
+  const listPane = useRef<HTMLDivElement>(null);
+  const restoreScroll = useRef<[number, number] | null>(null);
+  const [trail, setTrail] = useState<Array<{
+    view: ResourceKind;
+    search: string;
+    target: ResourceTarget | null;
+    selector: IngressPodFilter | WorkloadFilter | null;
+    drawer: typeof describeTarget;
+    scroll: [number, number];
+    restoreSort?: () => void;
+    expanded?: Set<string>;
+  }>>([]);
   const [describePodData, setDescribePodData] = useState<PodDescribe | null>(null);
   const [describeDeploymentData, setDescribeDeploymentData] = useState<DeploymentDescribe | null>(null);
   const [describeStatefulSetData, setDescribeStatefulSetData] = useState<StatefulSetDescribe | null>(null);
@@ -1250,11 +1268,16 @@ export const App: React.FC = () => {
   const showServerClockSkewHint = Math.abs(serverClockSkewMs) > CLOCK_SKEW_WARN_THRESHOLD_MS;
 
   useEffect(() => {
+    restoreScroll.current = null;
+    setOperations([]);
+    setTrail([]);
+    setExactTarget(null);
+    setNameFilter("");
     loggedPodAgeRowByUid.clear();
     setSelectedPodKeys(new Set());
     setSelectedDeploymentKeys(new Set());
     setSelectedConfigMapKeys(new Set());
-    setIngressPodFilter(null);
+    setPodFilter(null);
     setBatchScaleKeys([]);
     setAuditReasonRequest(null);
     setBatchConfirm(null);
@@ -1502,13 +1525,6 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // 切换集群 / 视图 / 命名空间时，重置 Name 关键字搜索，避免带着上一次的关键字影响新视图
-  useEffect(() => {
-    if (restoringSession) return;
-    setNameFilter("");
-    if (currentView !== "pods") setIngressPodFilter(null);
-  }, [effectiveClusterId, effectiveNamespace, currentView, restoringSession]);
-
   // 将当前页面会话状态写入 sessionStorage，便于用户切换页面/集群后回到原上下文
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1573,7 +1589,9 @@ export const App: React.FC = () => {
     });
   }, [describeTarget, restoringSession, usageScopeFields]);
 
+  const describeRevision = useRef(0);
   const refreshDescribe = useCallback(() => {
+    const revision = ++describeRevision.current;
     if (!describeTarget) return;
     if (describeTarget.kind === "event") return;
     setDescribeLoading(true);
@@ -1582,10 +1600,16 @@ export const App: React.FC = () => {
       setDescribePodData(null);
       fetchPodDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
+          if (describeTarget.uid && data.pod.metadata.uid !== describeTarget.uid) {
+            setDescribeError("Pod 实例已变化，请刷新列表重新选择");
+            return;
+          }
           setDescribePodData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1595,15 +1619,21 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else if (describeTarget.kind === "deployment") {
       setDescribeDeploymentData(null);
       fetchDeploymentDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
+          if (describeTarget.uid && data.view.uid && describeTarget.uid !== data.view.uid) {
+            setDescribeError("Deployment 已重建，请刷新列表重新选择");
+            return;
+          }
           setDescribeDeploymentData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1613,15 +1643,17 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else if (describeTarget.kind === "statefulset") {
       setDescribeStatefulSetData(null);
       fetchStatefulSetDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           setDescribeStatefulSetData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1631,15 +1663,17 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else if (describeTarget.kind === "ingress") {
       setDescribeIngressData(null);
       fetchIngressDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           setDescribeIngressData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1649,15 +1683,17 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else if (describeTarget.kind === "service") {
       setDescribeServiceData(null);
       fetchServiceDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           setDescribeServiceData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1667,15 +1703,17 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else if (describeTarget.kind === "node") {
       setDescribeNodeData(null);
       fetchNodeDescribe(describeTarget.clusterId, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           setDescribeNodeData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1685,7 +1723,7 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else if (describeTarget.kind === "secret") {
       secretDescribeRequest.current?.abort();
       const controller = new AbortController();
@@ -1695,9 +1733,11 @@ export const App: React.FC = () => {
       setDescribeSecretPods(undefined);
       fetchSecretDescribe(clusterId, namespace, name, controller.signal)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           if (!controller.signal.aborted) setDescribeSecretData(data);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           if (!controller.signal.aborted) {
             setDescribeError(e?.response?.data?.error ?? "加载 Secret Describe 失败");
           }
@@ -1707,19 +1747,23 @@ export const App: React.FC = () => {
         });
       fetchResourceList<Pod>(clusterId, "pods", namespace, controller.signal)
         .then(({ items }) => {
+          if (revision !== describeRevision.current) return;
           if (!controller.signal.aborted) setDescribeSecretPods(items);
         })
         .catch(() => {
+          if (revision !== describeRevision.current) return;
           if (!controller.signal.aborted) setDescribeSecretPods(null);
         });
     } else if (describeTarget.kind === "configmap") {
       setDescribeConfigMapData(null);
       fetchConfigMapDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           setDescribeConfigMapData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1729,15 +1773,17 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else {
       setDescribePvcData(null);
       fetchPvcDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           setDescribePvcData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1747,7 +1793,7 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     }
   }, [describeTarget]);
 
@@ -1774,7 +1820,10 @@ export const App: React.FC = () => {
       return;
     }
     refreshDescribe();
-    return () => secretDescribeRequest.current?.abort();
+    return () => {
+      ++describeRevision.current;
+      secretDescribeRequest.current?.abort();
+    };
   }, [describeTarget, refreshDescribe]);
 
   // Pod Describe：拖拽宽度
@@ -1801,7 +1850,7 @@ export const App: React.FC = () => {
     setPanelMinimized(false);
   };
 
-  const openPanelTab = (type: "shell" | "logs", pod: Pod, container: string) => {
+  const openPanelTab = (type: "shell" | "logs", pod: Pod, container: string, previous = false) => {
     if (type === "shell" && !canPodExec) {
       setToastMessage("当前作用域角色不允许打开 Shell");
       return;
@@ -1809,11 +1858,12 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     const ns = pod.metadata.namespace;
     const name = pod.metadata.name;
-    const containers = getPodContainerNames(pod);
+    const containers = [...new Set([...getPodContainerNames(pod), container])];
     const id = panelTabId(type, effectiveClusterId, pod.metadata, container);
     setPanelTabs((prev) => {
       const exists = prev.some((t) => t.id === id);
-      if (exists) return prev;
+      if (exists) return type === "logs" ? prev.map(tab => tab.id === id
+        ? { ...tab, logSource: { previous } } : tab) : prev;
       const tab: PanelTab = {
         id,
         type,
@@ -1821,6 +1871,7 @@ export const App: React.FC = () => {
         namespace: ns,
         pod: name,
         container,
+        logSource: { previous },
         title: `${name} / ${container}`,
         containers,
       };
@@ -1913,6 +1964,7 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     setDescribeTarget({
       kind: "pod",
+      uid: pod.metadata.uid,
       clusterId: effectiveClusterId,
       namespace: pod.metadata.namespace,
       name: pod.metadata.name,
@@ -1923,6 +1975,7 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     setDescribeTarget({
       kind: "deployment",
+      uid: d.metadata.uid,
       clusterId: effectiveClusterId,
       namespace: d.metadata.namespace ?? "",
       name: d.metadata.name,
@@ -1933,6 +1986,7 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     setDescribeTarget({
       kind: "statefulset",
+      uid: s.metadata.uid,
       clusterId: effectiveClusterId,
       namespace: s.metadata.namespace ?? "",
       name: s.metadata.name,
@@ -2291,94 +2345,73 @@ export const App: React.FC = () => {
     });
   };
 
-  /** Ingress 排障联动：跳转 Services / Pods 列表并带关键字（当前集群+命名空间作用域不变） */
-  const jumpIngressToServices = useCallback(
-    (serviceName: string) => {
-      trackUsage({
-        event: "jump_to_resource",
-        resource: "services",
-        target: serviceName,
-        extra: { from: "ingress" },
-        ...usageScopeFields(),
-      });
-      setDescribeTarget(null);
-      setIngressMenuOpenKey(null);
-      setCurrentView("services");
-      queueMicrotask(() => setNameFilter(serviceName));
-    },
-    [usageScopeFields],
-  );
+  // 只保存当前视图的排序和展开状态，返回时使用实时资源列表。
+  const sortByView = {
+    pods: sortActions(podsListSort, setPodsListSort),
+    deployments: sortActions(deploymentsListSort, setDeploymentsListSort),
+    statefulsets: sortActions(statefulsetsListSort, setStatefulsetsListSort),
+    services: sortActions(servicesListSort, setServicesListSort),
+    ingresses: sortActions(ingressesListSort, setIngressesListSort),
+    persistentvolumeclaims: sortActions(pvcsListSort, setPvcsListSort),
+    configmaps: sortActions(configMapsListSort, setConfigMapsListSort),
+    secrets: sortActions(secretsListSort, setSecretsListSort),
+    events: sortActions(eventsListSort, setEventsListSort),
+    nodes: sortActions(nodesListSort, setNodesListSort),
+  };
+  const activeSort = (sortByView as Partial<Record<ResourceKind, ReturnType<typeof sortActions>>>)[currentView];
 
-  const jumpIngressToPods = useCallback(
-    (filter: IngressPodFilter) => {
-      trackUsage({
-        event: "jump_to_resource",
-        resource: "pods",
-        target: filter.serviceName,
-        extra: { from: "ingress" },
-        ...usageScopeFields(),
-      });
-      setDescribeTarget(null);
-      setIngressMenuOpenKey(null);
-      setCurrentView("pods");
-      setIngressPodFilter(filter);
-    },
-    [usageScopeFields],
-  );
+  function navigate(view: ResourceKind, target: ResourceTarget | null, selector: IngressPodFilter | WorkloadFilter | null = null) {
+    if (target || selector) {
+      trackUsage({ event: "jump_to_resource", resource: view, target: target?.name ?? (selector && "ownerUids" in selector ? selector.name : selector?.serviceName),
+        extra: { from: currentView }, ...usageScopeFields() });
+      setTrail([...trail.slice(-11), {
+        view: currentView, search: nameFilter, drawer: describeTarget,
+        target: exactTarget, selector: podFilter,
+        scroll: [listPane.current?.scrollLeft ?? 0, listPane.current?.scrollTop ?? 0],
+        restoreSort: activeSort?.restore,
+        expanded: currentView === "ingresses" ? expandedIngressKeys : currentView === "services"
+          ? expandedServiceKeys : currentView === "statefulsets" ? expandedStatefulSetKeys : undefined,
+      }]);
+    } else setTrail([]);
+    setError(null);
+    setServiceMenuOpenKey(null);
+    setIngressMenuOpenKey(null);
+    setDescribeTarget(null);
+    setNameFilter("");
+    setExactTarget(target);
+    setPodFilter(selector);
+    setCurrentView(view);
+    restoreScroll.current = [0, 0];
+  }
 
-  const jumpServiceToPods = useCallback(
-    (hint: string) => {
-      trackUsage({
-        event: "jump_to_resource",
-        resource: "pods",
-        target: hint,
-        extra: { from: "service_or_pvc" },
-        ...usageScopeFields(),
-      });
-      setDescribeTarget(null);
-      setServiceMenuOpenKey(null);
-      setCurrentView("pods");
-      queueMicrotask(() => setNameFilter(hint));
-    },
-    [usageScopeFields],
-  );
+  function returnTo(index: number) {
+    const entry = trail[index];
+    setError(null);
+    setTrail(trail.slice(0, index));
+    setCurrentView(entry.view);
+    setNameFilter(entry.search);
+    setExactTarget(entry.target);
+    setPodFilter(entry.selector);
+    setDescribeTarget(entry.drawer);
+    entry.restoreSort?.();
+    if (entry.expanded) {
+      if (entry.view === "ingresses") setExpandedIngressKeys(entry.expanded);
+      if (entry.view === "services") setExpandedServiceKeys(entry.expanded);
+      if (entry.view === "statefulsets") setExpandedStatefulSetKeys(entry.expanded);
+    }
+    restoreScroll.current = entry.scroll;
+  }
 
-  const jumpServiceToIngress = useCallback(
-    (ingressName: string) => {
-      trackUsage({
-        event: "jump_to_resource",
-        resource: "ingresses",
-        target: ingressName,
-        extra: { from: "service" },
-        ...usageScopeFields(),
-      });
-      setDescribeTarget(null);
-      setServiceMenuOpenKey(null);
-      setCurrentView("ingresses");
-      queueMicrotask(() => setNameFilter(ingressName));
-    },
-    [usageScopeFields],
-  );
-
-  /** Events 关联对象跳转：由 InvolvedObject.kind 统一解析；隐藏/未知 kind 安全忽略 */
-  const jumpFromEventToResource = useCallback(
-    (involvedKind: string | undefined, nameFilterHint: string) => {
-      const view = resolveInvolvedKindToListView(involvedKind);
-      const hint = nameFilterHint.trim();
-      if (!view || !hint) return;
-      trackUsage({
-        event: "jump_to_resource",
-        resource: view,
-        target: hint,
-        extra: { from: "event", involved_kind: involvedKind ?? "" },
-        ...usageScopeFields(),
-      });
-      setDescribeTarget(null);
-      setCurrentView(view);
-      queueMicrotask(() => setNameFilter(hint));
-    },
-    [usageScopeFields],
-  );
+  const sourceNamespace = describeTarget && describeTarget.kind !== "event"
+    ? describeTarget.namespace : effectiveNamespace;
+  const jumpIngressToServices = (name: string, namespace = sourceNamespace) => navigate("services", { name, namespace });
+  const jumpIngressToPods = (filter: IngressPodFilter) => navigate("pods", null, filter);
+  const jumpServiceToPods = (name: string, namespace = sourceNamespace, uid?: string) => navigate("pods", { name, namespace, uid });
+  const jumpServiceToIngress = (name: string) => navigate("ingresses", { name, namespace: sourceNamespace });
+  const jumpFromEventToResource = (kind: string | undefined, name: string, namespace?: string, uid?: string) => {
+    const view = resolveInvolvedKindToListView(kind);
+    if (view && name) navigate(view, { name, namespace: namespace || effectiveNamespace, uid });
+  };
 
   const openDescribeForEvent = useCallback(
     (row: EventSortRow) => {
@@ -2479,10 +2512,38 @@ export const App: React.FC = () => {
     pageVisible,
     syncServerClock,
   );
+  React.useLayoutEffect(() => {
+    setLastSync(undefined);
+    setConnection("连接中");
+    setSnapshotIssue("");
+  }, [listScopeKey, currentView, pageVisible]);
+  const activeLoading = ({
+    pods: podListIssue === "加载中", services: serviceLoading, deployments: deploymentLoading,
+    statefulsets: statefulsetLoading, persistentvolumeclaims: pvcLoading, ingresses: ingressLoading,
+    configmaps: configMapLoading, events: eventLoading, secrets: secretsList.loading, nodes: nodeLoading,
+  } as Partial<Record<ResourceKind, boolean>>)[currentView];
+  const syncState = activeLoading ? "加载中" : !pageVisible ? "已暂停"
+    : currentView === "secrets" ? secretsList.error || secretsList.connection
+    : currentView === "pods" ? podListIssue || connection : snapshotIssue || connection;
+  useEffect(() => {
+    if (syncState === "实时同步") setLastSync(Date.now());
+  }, [syncState, listScopeKey, currentView]);
+  React.useLayoutEffect(() => {
+    if (!restoreScroll.current || !listPane.current || activeLoading || applyingSelection) return;
+    listPane.current.scrollTo(...restoreScroll.current);
+    restoreScroll.current = null;
+  }, [currentView, activeLoading, applyingSelection, trail]);
+  useEffect(() => {
+    setSelectedPodKeys(new Set());
+    setSelectedDeploymentKeys(new Set());
+    setSelectedConfigMapKeys(new Set());
+  }, [currentView, exactTarget, podFilter]);
+
   const filteredSecrets = useMemo(() => {
+    const rows = locate(secretsList.items, exactTarget);
     const term = nameFilter.trim().toLowerCase();
-    return term ? secretsList.items.filter((secret) => secret.metadata.name.toLowerCase().includes(term)) : secretsList.items;
-  }, [secretsList.items, nameFilter]);
+    return term ? rows.filter((secret) => secret.metadata.name.toLowerCase().includes(term)) : rows;
+  }, [exactTarget, secretsList.items, nameFilter]);
 
   useEffect(() => {
     if (currentView === "secrets" && effectiveClusterId && !secretsList.loading) {
@@ -2490,118 +2551,72 @@ export const App: React.FC = () => {
     }
   }, [currentView, effectiveClusterId, secretsList.loading]);
 
-  const confirmBatchAction = useCallback(async () => {
+  const taskView = (task: Operation) => task.action === "重启" || task.action === "扩缩容" ? "deployments" : "pods";
+  const visibleTasks = operations.filter(task => taskView(task) === currentView);
+  const operationRows = useMemo(() => currentView === "pods" && visibleTasks.length
+    ? pods.map(({ metadata }) => ({ metadata })) : deploymentItems,
+  [currentView, pods, deploymentItems, visibleTasks.length]);
+  function trackOperation(task: Operation | null) {
+    if (!task || !isCurrentScope()) return;
+    setOperations(prev => [task, ...prev.filter(item => item.uid !== task.uid)].slice(0, 50));
+  }
+
+  async function confirmBatchAction() {
     if (!batchConfirm || !canResourceWrite || batchConfirm.clusterId !== effectiveClusterId) return;
-    const keys = batchConfirm.keys;
-    const kind = batchConfirm.kind;
-    const auditReason = batchConfirm.auditReason;
+    const { keys, kind, auditReason } = batchConfirm;
+    const failed: string[] = [];
+    const succeeded = new Set<string>();
+    let firstError = "";
     setBatchBusy(true);
-    setError(null);
     try {
-      const nsApi = effectiveNamespace || undefined;
-      if (kind === "pods-force-delete" || kind === "deployments-scale") {
-        const failed: string[] = [];
-        let firstError = "";
-        for (const key of keys) {
-          const { namespace, name } = parseNsNameRowKey(key);
-          try {
-            if (kind === "pods-force-delete") {
-              await forceDeletePod(effectiveClusterId, namespace, name, batchConfirm.podUids[key], auditReason);
-            } else {
-              await scaleDeployment(effectiveClusterId, namespace, name, batchConfirm.replicas, auditReason);
-            }
-          } catch (err: any) {
-            failed.push(key);
-            if (!firstError) firstError = `${key}：${err?.response?.data?.error ?? err?.message ?? "操作失败"}`;
+      for (const key of keys) {
+        if (!isCurrentScope()) return;
+        const { namespace, name } = parseNsNameRowKey(key);
+        try {
+          if (kind === "pods-force-delete" || kind === "pods-delete") {
+            const uid = kind === "pods-force-delete" ? batchConfirm.podUids[key]
+              : pods.find(p => p.metadata.name === name && p.metadata.namespace === namespace)?.metadata.uid;
+            if (!uid) throw new Error("原 Pod 已不存在，请刷新");
+            if (kind === "pods-force-delete") await forceDeletePod(effectiveClusterId, namespace, name, uid, auditReason);
+            else await deletePod(effectiveClusterId, namespace, name, auditReason);
+            trackOperation({ uid, namespace, name, action: kind === "pods-force-delete" ? "强制删除" : "删除", started: Date.now() });
+          } else if (kind === "deployments-delete") {
+            await deleteDeployment(effectiveClusterId, namespace, name, auditReason);
+          } else if (kind === "configmaps-delete") {
+            await deleteConfigMap(effectiveClusterId, namespace, name, auditReason);
+          } else {
+            const data = kind === "deployments-scale"
+              ? await scaleDeployment(effectiveClusterId, namespace, name, batchConfirm.replicas, auditReason)
+              : await restartDeployment(effectiveClusterId, namespace, name, auditReason);
+            trackOperation(deploymentOperation(kind === "deployments-scale" ? "扩缩容" : "重启", data));
           }
+          succeeded.add(key);
+        } catch (err: any) {
+          failed.push(key);
+          if (!firstError) firstError = key + "：" + (err?.response?.data?.error ?? err?.message ?? "操作失败");
         }
-        const failedKeys = new Set(failed);
-        const completed = new Set(keys.filter((key) => !failedKeys.has(key)));
-        const setSelection = kind === "pods-force-delete" ? setSelectedPodKeys : setSelectedDeploymentKeys;
-        setSelection((prev) => new Set([...prev].filter((key) => !completed.has(key))));
-        if (failed.length > 0) {
-          setBatchConfirm({ ...batchConfirm, keys: failed });
-          throw new Error(`成功 ${completed.size} 项，失败 ${failed.length} 项。 ${firstError}`);
-        }
-        setBatchConfirm(null);
-        setToastMessage(kind === "pods-force-delete"
-          ? `已强制删除 ${keys.length} 个 Pod`
-          : `已将 ${keys.length} 个 Deployment 缩放至 ${batchConfirm.replicas} 个副本`);
-      } else if (kind === "pods-delete") {
-        for (const key of keys) {
-          const { namespace, name } = parseNsNameRowKey(key);
-          await deletePod(effectiveClusterId, namespace, name, auditReason);
-        }
-        trackUsage({
-          event: "delete_pod",
-          resource: "pod",
-          target: `batch:${keys.length}`,
-          ...usageScopeFields(),
-        });
-        setSelectedPodKeys(new Set());
-        setBatchConfirm(null);
-        setToastMessage(`已删除 ${keys.length} 个 Pod`);
-        // 不重新拉取 Pods：全表覆盖会与 watch 竞态并抹掉刚 ADDED 的新 Pod；删除增量交给 watch。
-      } else if (kind === "deployments-delete") {
-        for (const key of keys) {
-          const { namespace, name } = parseNsNameRowKey(key);
-          await deleteDeployment(effectiveClusterId, namespace, name, auditReason);
-        }
-        trackUsage({
-          event: "delete_deployment",
-          resource: "deployment",
-          target: `batch:${keys.length}`,
-          ...usageScopeFields(),
-        });
-        setSelectedDeploymentKeys(new Set());
-        setBatchConfirm(null);
-        setToastMessage(`已删除 ${keys.length} 个 Deployment`);
-        setDeploymentItems((prev) =>
-          prev.filter((it) => {
-            const k = nsNameRowKey(it.metadata.namespace ?? "", it.metadata.name);
-            return !keys.includes(k);
-          }),
-        );
-      } else if (kind === "configmaps-delete") {
-        await batchDeleteConfigMaps(effectiveClusterId, keys.map((key) => parseNsNameRowKey(key)), auditReason);
-        trackUsage({
-          event: "delete_configmap",
-          resource: "configmap",
-          target: `batch:${keys.length}`,
-          ...usageScopeFields(),
-        });
-        setSelectedConfigMapKeys(new Set());
-        setBatchConfirm(null);
-        setToastMessage(`已删除 ${keys.length} 个 ConfigMap`);
-        setConfigMapItems((prev) => prev.filter((it) => !keys.includes(configMapKey(it.metadata.namespace ?? "", it.metadata.name))));
-      } else {
-        for (const key of keys) {
-          const { namespace, name } = parseNsNameRowKey(key);
-          await restartDeployment(effectiveClusterId, namespace, name, auditReason);
-        }
-        trackUsage({
-          event: "restart_deployment",
-          resource: "deployment",
-          target: `batch:${keys.length}`,
-          ...usageScopeFields(),
-        });
-        setBatchConfirm(null);
-        setToastMessage(`已触发 ${keys.length} 个 Deployment 重启`);
-        const { items: refreshed, serverTimeMs } = await fetchResourceList<K8sItem>(
-          effectiveClusterId,
-          "deployments",
-          nsApi,
-        );
-        syncServerClock(serverTimeMs);
-        setDeploymentItems(refreshed as K8sItem[]);
       }
-    } catch (e: any) {
-      setToastMessage(e?.response?.data?.error ?? e?.message ?? "批量操作失败");
-      throw e;
+      if (!isCurrentScope()) return;
+      const select = kind.startsWith("pods-") ? setSelectedPodKeys
+        : kind === "configmaps-delete" ? setSelectedConfigMapKeys : setSelectedDeploymentKeys;
+      select(prev => new Set([...prev].filter(key => !succeeded.has(key))));
+      if (kind === "configmaps-delete") setConfigMapsListNonce(n => n + 1);
+      if (kind.startsWith("deployments-")) setDeploymentsListNonce(n => n + 1);
+      const event = ({ "pods-delete": "delete_pod", "deployments-delete": "delete_deployment",
+        "deployments-restart": "restart_deployment", "configmaps-delete": "delete_configmap",
+        "pods-force-delete": null, "deployments-scale": null } as const)[kind];
+      if (event && succeeded.size) trackUsage({ event, resource: kind.split("-")[0].slice(0, -1),
+        target: "batch:" + succeeded.size, ...usageScopeFields() });
+      if (failed.length) {
+        const message = `成功 ${succeeded.size} 项，失败 ${failed.length} 项。仅重试以下失败项。 ${firstError}`;
+        setBatchConfirm({ ...batchConfirm, keys: failed, failure: message });
+        throw new Error(message);
+      }
+      setToastMessage(`已提交 ${keys.length} 项操作`);
     } finally {
       setBatchBusy(false);
     }
-  }, [batchConfirm, canResourceWrite, effectiveClusterId, effectiveNamespace, syncServerClock, usageScopeFields]);
+  }
 
   const loadResourceList = useCallback(async () => {
     if (!effectiveClusterId) return;
@@ -2675,9 +2690,12 @@ export const App: React.FC = () => {
       const cur = activeClusterNsRef.current;
       if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
       if (currentViewRef.current !== "deployments") return;
+      setSnapshotIssue("");
       setDeploymentItems((prev) => mergeNamespacedItemsWithListSnapshot(prev, items as K8sItem[], ns));
-    } catch {
-      /* silent */
+    } catch (err) {
+      if (isCurrentScope() && currentViewRef.current === "deployments") {
+        setSnapshotIssue(isK8sAccessDeniedError(err) ? "暂无访问权限" : "同步失败，请刷新");
+      }
     }
   }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
 
@@ -2694,9 +2712,12 @@ export const App: React.FC = () => {
       const cur = activeClusterNsRef.current;
       if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
       if (currentViewRef.current !== "statefulsets") return;
+      setSnapshotIssue("");
       setStatefulsetItems((prev) => mergeNamespacedItemsWithListSnapshot(prev, items as K8sItem[], ns));
-    } catch {
-      /* silent */
+    } catch (err) {
+      if (isCurrentScope() && currentViewRef.current === "statefulsets") {
+        setSnapshotIssue(isK8sAccessDeniedError(err) ? "暂无访问权限" : "同步失败，请刷新");
+      }
     }
   }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
 
@@ -2713,9 +2734,12 @@ export const App: React.FC = () => {
       const cur = activeClusterNsRef.current;
       if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
       if (currentViewRef.current !== "ingresses") return;
+      setSnapshotIssue("");
       setIngressItems((prev) => mergeNamespacedItemsWithListSnapshot(prev, items as K8sItem[], ns));
-    } catch {
-      /* silent */
+    } catch (err) {
+      if (isCurrentScope() && currentViewRef.current === "ingresses") {
+        setSnapshotIssue(isK8sAccessDeniedError(err) ? "暂无访问权限" : "同步失败，请刷新");
+      }
     }
   }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
 
@@ -2732,9 +2756,12 @@ export const App: React.FC = () => {
       const cur = activeClusterNsRef.current;
       if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
       if (currentViewRef.current !== "services") return;
+      setSnapshotIssue("");
       setServiceItems((prev) => mergeNamespacedItemsWithListSnapshot(prev, items as K8sItem[], ns));
-    } catch {
-      /* silent */
+    } catch (err) {
+      if (isCurrentScope() && currentViewRef.current === "services") {
+        setSnapshotIssue(isK8sAccessDeniedError(err) ? "暂无访问权限" : "同步失败，请刷新");
+      }
     }
   }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
 
@@ -2751,9 +2778,12 @@ export const App: React.FC = () => {
       const cur = activeClusterNsRef.current;
       if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
       if (currentViewRef.current !== "persistentvolumeclaims") return;
+      setSnapshotIssue("");
       setPvcItems((prev) => mergeNamespacedItemsWithListSnapshot(prev, items as K8sItem[], ns));
-    } catch {
-      /* silent */
+    } catch (err) {
+      if (isCurrentScope() && currentViewRef.current === "persistentvolumeclaims") {
+        setSnapshotIssue(isK8sAccessDeniedError(err) ? "暂无访问权限" : "同步失败，请刷新");
+      }
     }
   }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
 
@@ -2770,9 +2800,12 @@ export const App: React.FC = () => {
       const cur = activeClusterNsRef.current;
       if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
       if (currentViewRef.current !== "configmaps") return;
+      setSnapshotIssue("");
       setConfigMapItems((prev) => mergeNamespacedItemsWithListSnapshot(prev as unknown as K8sItem[], items as unknown as K8sItem[], ns) as unknown as ConfigMap[]);
-    } catch {
-      /* silent */
+    } catch (err) {
+      if (isCurrentScope() && currentViewRef.current === "configmaps") {
+        setSnapshotIssue(isK8sAccessDeniedError(err) ? "暂无访问权限" : "同步失败，请刷新");
+      }
     }
   }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
 
@@ -2789,9 +2822,12 @@ export const App: React.FC = () => {
       const cur = activeClusterNsRef.current;
       if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
       if (currentViewRef.current !== "events") return;
+      setSnapshotIssue("");
       setEventItems((prev) => mergeNamespacedItemsWithListSnapshot(prev, items as K8sItem[], ns));
-    } catch {
-      /* silent */
+    } catch (err) {
+      if (isCurrentScope() && currentViewRef.current === "events") {
+        setSnapshotIssue(isK8sAccessDeniedError(err) ? "暂无访问权限" : "同步失败，请刷新");
+      }
     }
   }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
 
@@ -3052,6 +3088,7 @@ export const App: React.FC = () => {
     }
 
     const cancel = watchPods(effectiveClusterId, effectiveNamespace || undefined, {
+      onConnectionChange: currentView === "pods" ? setConnection : undefined,
       onEvent: (ev) => {
         if (disposed) return;
         pending?.push(ev);
@@ -3063,7 +3100,6 @@ export const App: React.FC = () => {
         setPodWatchIssue(isK8sAccessDeniedError(err) ? "暂无访问权限" : "连接中断，等待重连");
         // eslint-disable-next-line no-console
         console.error("pods watch error:", err);
-        setError(err?.message || "Pods Watch 失败，请检查集群权限或稍后重试");
       },
       onConnectionEstablished: () => {
         if (disposed) return;
@@ -3109,20 +3145,23 @@ export const App: React.FC = () => {
     }
 
     const scopeKey = listScopeKey;
+    const controller = new AbortController();
     const last = lastDeploymentsListFetchRef.current;
     const needDeploymentsHttp = !last || last.scope !== scopeKey || last.nonce !== deploymentsListNonce;
 
     const ns = effectiveNamespace || undefined;
 
     if (!needDeploymentsHttp) {
+      setDeploymentLoading(false);
       setApplyingSelection(false);
     }
 
     if (needDeploymentsHttp) {
       setDeploymentLoading(true);
       setError(null);
-      fetchResourceList<K8sItem>(effectiveClusterId, "deployments", ns)
+      fetchResourceList<K8sItem>(effectiveClusterId, "deployments", ns, controller.signal)
         .then(({ items, serverTimeMs }) => {
+          if (controller.signal.aborted) return;
           syncServerClock(serverTimeMs);
           const cur = activeClusterNsRef.current;
           if (currentViewRef.current !== "deployments") {
@@ -3134,6 +3173,7 @@ export const App: React.FC = () => {
             return;
           }
           setDeploymentItems(items as K8sItem[]);
+          setSnapshotIssue("");
           setError(null);
           lastDeploymentsListFetchRef.current = { scope: scopeKey, nonce: deploymentsListNonce };
           if (deploymentsManualRefreshToastRef.current) {
@@ -3142,11 +3182,13 @@ export const App: React.FC = () => {
           }
         })
         .catch((err: any) => {
+          if (controller.signal.aborted) return;
           if (deploymentsManualRefreshToastRef.current) {
             deploymentsManualRefreshToastRef.current = false;
             setToastMessage("刷新失败，请稍后重试");
           }
           const status = err?.response?.status;
+          setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
           if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
@@ -3154,21 +3196,25 @@ export const App: React.FC = () => {
           else setError(err?.message || "加载失败，请稍后重试");
         })
         .finally(() => {
+          if (controller.signal.aborted) return;
           setDeploymentLoading(false);
           setApplyingSelection(false);
         });
     }
 
     const cancel = watchResourceList<K8sItem>(effectiveClusterId, "deployments", ns, {
+      onConnectionChange: setConnection,
       onEvent: (ev) => {
+        if (controller.signal.aborted) return;
         syncServerClock(ev.serverTimeMs);
         setDeploymentItems((prev) => applyK8sNamespacedWatchEvent(prev, ev, effectiveNamespace));
       },
       onError: (err) => {
         // eslint-disable-next-line no-console
         console.error("deployments watch error:", err);
-        fetchResourceList<K8sItem>(effectiveClusterId, "deployments", ns)
+        fetchResourceList<K8sItem>(effectiveClusterId, "deployments", ns, controller.signal)
           .then(({ items, serverTimeMs }) => {
+            if (controller.signal.aborted) return;
             syncServerClock(serverTimeMs);
             if (!isCurrentScope()) return;
             if (currentViewRef.current !== "deployments") return;
@@ -3183,6 +3229,7 @@ export const App: React.FC = () => {
     resourceWatchCancelRef.current = cancel;
 
     return () => {
+      controller.abort();
       if (resourceWatchCancelRef.current) {
         resourceWatchCancelRef.current();
         resourceWatchCancelRef.current = null;
@@ -3211,19 +3258,22 @@ export const App: React.FC = () => {
     }
 
     const scopeKey = listScopeKey;
+    const controller = new AbortController();
     const last = lastStatefulsetsListFetchRef.current;
     const needStsHttp = !last || last.scope !== scopeKey || last.nonce !== statefulsetsListNonce;
     const ns = effectiveNamespace || undefined;
 
     if (!needStsHttp) {
+      setStatefulsetLoading(false);
       setApplyingSelection(false);
     }
 
     if (needStsHttp) {
       setStatefulsetLoading(true);
       setError(null);
-      fetchResourceList<K8sItem>(effectiveClusterId, "statefulsets", ns)
+      fetchResourceList<K8sItem>(effectiveClusterId, "statefulsets", ns, controller.signal)
         .then(({ items, serverTimeMs }) => {
+          if (controller.signal.aborted) return;
           syncServerClock(serverTimeMs);
           const cur = activeClusterNsRef.current;
           if (currentViewRef.current !== "statefulsets") {
@@ -3235,6 +3285,7 @@ export const App: React.FC = () => {
             return;
           }
           setStatefulsetItems(items as K8sItem[]);
+          setSnapshotIssue("");
           setError(null);
           lastStatefulsetsListFetchRef.current = { scope: scopeKey, nonce: statefulsetsListNonce };
           if (statefulsetsManualRefreshToastRef.current) {
@@ -3243,11 +3294,13 @@ export const App: React.FC = () => {
           }
         })
         .catch((err: any) => {
+          if (controller.signal.aborted) return;
           if (statefulsetsManualRefreshToastRef.current) {
             statefulsetsManualRefreshToastRef.current = false;
             setToastMessage("刷新失败，请稍后重试");
           }
           const status = err?.response?.status;
+          setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
           if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
@@ -3255,21 +3308,25 @@ export const App: React.FC = () => {
           else setError(err?.message || "加载失败，请稍后重试");
         })
         .finally(() => {
+          if (controller.signal.aborted) return;
           setStatefulsetLoading(false);
           setApplyingSelection(false);
         });
     }
 
     const cancel = watchResourceList<K8sItem>(effectiveClusterId, "statefulsets", ns, {
+      onConnectionChange: setConnection,
       onEvent: (ev) => {
+        if (controller.signal.aborted) return;
         syncServerClock(ev.serverTimeMs);
         setStatefulsetItems((prev) => applyK8sNamespacedWatchEvent(prev, ev, effectiveNamespace));
       },
       onError: (err) => {
         // eslint-disable-next-line no-console
         console.error("statefulsets watch error:", err);
-        fetchResourceList<K8sItem>(effectiveClusterId, "statefulsets", ns)
+        fetchResourceList<K8sItem>(effectiveClusterId, "statefulsets", ns, controller.signal)
           .then(({ items, serverTimeMs }) => {
+            if (controller.signal.aborted) return;
             syncServerClock(serverTimeMs);
             if (!isCurrentScope()) return;
             if (currentViewRef.current !== "statefulsets") return;
@@ -3284,6 +3341,7 @@ export const App: React.FC = () => {
     resourceWatchCancelRef.current = cancel;
 
     return () => {
+      controller.abort();
       if (resourceWatchCancelRef.current) {
         resourceWatchCancelRef.current();
         resourceWatchCancelRef.current = null;
@@ -3339,6 +3397,7 @@ export const App: React.FC = () => {
             return;
           }
           setIngressItems(items as K8sItem[]);
+          setSnapshotIssue("");
           setError(null);
           lastIngressesListFetchRef.current = { scope: scopeKey, nonce: ingressesListNonce };
           if (ingressesManualRefreshToastRef.current) {
@@ -3353,6 +3412,7 @@ export const App: React.FC = () => {
             setToastMessage("刷新失败，请稍后重试");
           }
           const status = err?.response?.status;
+          setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
           if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
@@ -3367,6 +3427,7 @@ export const App: React.FC = () => {
     }
 
     const cancel = watchResourceList<K8sItem>(effectiveClusterId, "ingresses", ns, {
+      onConnectionChange: setConnection,
       onEvent: (ev) => {
         if (controller.signal.aborted) return;
         syncServerClock(ev.serverTimeMs);
@@ -3420,19 +3481,22 @@ export const App: React.FC = () => {
     }
 
     const scopeKey = listScopeKey;
+    const controller = new AbortController();
     const last = lastServicesListFetchRef.current;
     const needHttp = !last || last.scope !== scopeKey || last.nonce !== servicesListNonce;
     const ns = effectiveNamespace || undefined;
 
     if (!needHttp) {
+      setServiceLoading(false);
       setApplyingSelection(false);
     }
 
     if (needHttp) {
       setServiceLoading(true);
       setError(null);
-      fetchResourceList<K8sItem>(effectiveClusterId, "services", ns)
+      fetchResourceList<K8sItem>(effectiveClusterId, "services", ns, controller.signal)
         .then(({ items, serverTimeMs }) => {
+          if (controller.signal.aborted) return;
           syncServerClock(serverTimeMs);
           const cur = activeClusterNsRef.current;
           if (currentViewRef.current !== "services") {
@@ -3444,6 +3508,7 @@ export const App: React.FC = () => {
             return;
           }
           setServiceItems(items as K8sItem[]);
+          setSnapshotIssue("");
           setError(null);
           lastServicesListFetchRef.current = { scope: scopeKey, nonce: servicesListNonce };
           if (servicesManualRefreshToastRef.current) {
@@ -3452,11 +3517,13 @@ export const App: React.FC = () => {
           }
         })
         .catch((err: any) => {
+          if (controller.signal.aborted) return;
           if (servicesManualRefreshToastRef.current) {
             servicesManualRefreshToastRef.current = false;
             setToastMessage("刷新失败，请稍后重试");
           }
           const status = err?.response?.status;
+          setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
           if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
@@ -3464,21 +3531,25 @@ export const App: React.FC = () => {
           else setError(err?.message || "加载失败，请稍后重试");
         })
         .finally(() => {
+          if (controller.signal.aborted) return;
           setServiceLoading(false);
           setApplyingSelection(false);
         });
     }
 
     const cancel = watchResourceList<K8sItem>(effectiveClusterId, "services", ns, {
+      onConnectionChange: setConnection,
       onEvent: (ev) => {
+        if (controller.signal.aborted) return;
         syncServerClock(ev.serverTimeMs);
         setServiceItems((prev) => applyK8sNamespacedWatchEvent(prev, ev, effectiveNamespace));
       },
       onError: (err) => {
         // eslint-disable-next-line no-console
         console.error("services watch error:", err);
-        fetchResourceList<K8sItem>(effectiveClusterId, "services", ns)
+        fetchResourceList<K8sItem>(effectiveClusterId, "services", ns, controller.signal)
           .then(({ items, serverTimeMs }) => {
+            if (controller.signal.aborted) return;
             syncServerClock(serverTimeMs);
             if (!isCurrentScope()) return;
             if (currentViewRef.current !== "services") return;
@@ -3493,6 +3564,7 @@ export const App: React.FC = () => {
     resourceWatchCancelRef.current = cancel;
 
     return () => {
+      controller.abort();
       if (resourceWatchCancelRef.current) {
         resourceWatchCancelRef.current();
         resourceWatchCancelRef.current = null;
@@ -3521,19 +3593,22 @@ export const App: React.FC = () => {
     }
 
     const scopeKey = listScopeKey;
+    const controller = new AbortController();
     const last = lastPvcsListFetchRef.current;
     const needHttp = !last || last.scope !== scopeKey || last.nonce !== pvcsListNonce;
     const ns = effectiveNamespace || undefined;
 
     if (!needHttp) {
+      setPvcLoading(false);
       setApplyingSelection(false);
     }
 
     if (needHttp) {
       setPvcLoading(true);
       setError(null);
-      fetchResourceList<K8sItem>(effectiveClusterId, "persistentvolumeclaims", ns)
+      fetchResourceList<K8sItem>(effectiveClusterId, "persistentvolumeclaims", ns, controller.signal)
         .then(({ items, serverTimeMs }) => {
+          if (controller.signal.aborted) return;
           syncServerClock(serverTimeMs);
           const cur = activeClusterNsRef.current;
           if (currentViewRef.current !== "persistentvolumeclaims") {
@@ -3545,6 +3620,7 @@ export const App: React.FC = () => {
             return;
           }
           setPvcItems(items as K8sItem[]);
+          setSnapshotIssue("");
           setError(null);
           lastPvcsListFetchRef.current = { scope: scopeKey, nonce: pvcsListNonce };
           if (pvcsManualRefreshToastRef.current) {
@@ -3553,11 +3629,13 @@ export const App: React.FC = () => {
           }
         })
         .catch((err: any) => {
+          if (controller.signal.aborted) return;
           if (pvcsManualRefreshToastRef.current) {
             pvcsManualRefreshToastRef.current = false;
             setToastMessage("刷新失败，请稍后重试");
           }
           const status = err?.response?.status;
+          setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
           if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
@@ -3565,21 +3643,25 @@ export const App: React.FC = () => {
           else setError(err?.message || "加载失败，请稍后重试");
         })
         .finally(() => {
+          if (controller.signal.aborted) return;
           setPvcLoading(false);
           setApplyingSelection(false);
         });
     }
 
     const cancel = watchResourceList<K8sItem>(effectiveClusterId, "persistentvolumeclaims", ns, {
+      onConnectionChange: setConnection,
       onEvent: (ev) => {
+        if (controller.signal.aborted) return;
         syncServerClock(ev.serverTimeMs);
         setPvcItems((prev) => applyK8sNamespacedWatchEvent(prev, ev, effectiveNamespace));
       },
       onError: (err) => {
         // eslint-disable-next-line no-console
         console.error("pvc watch error:", err);
-        fetchResourceList<K8sItem>(effectiveClusterId, "persistentvolumeclaims", ns)
+        fetchResourceList<K8sItem>(effectiveClusterId, "persistentvolumeclaims", ns, controller.signal)
           .then(({ items, serverTimeMs }) => {
+            if (controller.signal.aborted) return;
             syncServerClock(serverTimeMs);
             if (!isCurrentScope()) return;
             if (currentViewRef.current !== "persistentvolumeclaims") return;
@@ -3594,6 +3676,7 @@ export const App: React.FC = () => {
     resourceWatchCancelRef.current = cancel;
 
     return () => {
+      controller.abort();
       if (resourceWatchCancelRef.current) {
         resourceWatchCancelRef.current();
         resourceWatchCancelRef.current = null;
@@ -3622,19 +3705,22 @@ export const App: React.FC = () => {
     }
 
     const scopeKey = listScopeKey;
+    const controller = new AbortController();
     const last = lastConfigMapsListFetchRef.current;
     const needHttp = !last || last.scope !== scopeKey || last.nonce !== configMapsListNonce;
     const ns = effectiveNamespace || undefined;
 
     if (!needHttp) {
+      setConfigMapLoading(false);
       setApplyingSelection(false);
     }
 
     if (needHttp) {
       setConfigMapLoading(true);
       setError(null);
-      fetchResourceList<ConfigMap>(effectiveClusterId, "configmaps", ns)
+      fetchResourceList<ConfigMap>(effectiveClusterId, "configmaps", ns, controller.signal)
         .then(({ items, serverTimeMs }) => {
+          if (controller.signal.aborted) return;
           syncServerClock(serverTimeMs);
           const cur = activeClusterNsRef.current;
           if (currentViewRef.current !== "configmaps") {
@@ -3646,6 +3732,7 @@ export const App: React.FC = () => {
             return;
           }
           setConfigMapItems(items);
+          setSnapshotIssue("");
           setError(null);
           lastConfigMapsListFetchRef.current = { scope: scopeKey, nonce: configMapsListNonce };
           if (configMapsManualRefreshToastRef.current) {
@@ -3654,11 +3741,13 @@ export const App: React.FC = () => {
           }
         })
         .catch((err: any) => {
+          if (controller.signal.aborted) return;
           if (configMapsManualRefreshToastRef.current) {
             configMapsManualRefreshToastRef.current = false;
             setToastMessage("刷新失败，请稍后重试");
           }
           const status = err?.response?.status;
+          setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
           if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
           else if (status === 403) setError("当前账号没有 list configmaps 权限");
@@ -3667,21 +3756,25 @@ export const App: React.FC = () => {
           else setError(err?.message || "加载失败，请稍后重试");
         })
         .finally(() => {
+          if (controller.signal.aborted) return;
           setConfigMapLoading(false);
           setApplyingSelection(false);
         });
     }
 
     const cancel = watchResourceList<ConfigMap>(effectiveClusterId, "configmaps", ns, {
+      onConnectionChange: setConnection,
       onEvent: (ev) => {
+        if (controller.signal.aborted) return;
         syncServerClock(ev.serverTimeMs);
         setConfigMapItems((prev) => applyK8sNamespacedWatchEvent(prev as unknown as K8sItem[], ev as any, effectiveNamespace) as unknown as ConfigMap[]);
       },
       onError: (err) => {
         // eslint-disable-next-line no-console
         console.error("configmaps watch error:", err);
-        fetchResourceList<ConfigMap>(effectiveClusterId, "configmaps", ns)
+        fetchResourceList<ConfigMap>(effectiveClusterId, "configmaps", ns, controller.signal)
           .then(({ items, serverTimeMs }) => {
+            if (controller.signal.aborted) return;
             syncServerClock(serverTimeMs);
             if (!isCurrentScope()) return;
             if (currentViewRef.current !== "configmaps") return;
@@ -3696,6 +3789,7 @@ export const App: React.FC = () => {
     resourceWatchCancelRef.current = cancel;
 
     return () => {
+      controller.abort();
       if (resourceWatchCancelRef.current) {
         resourceWatchCancelRef.current();
         resourceWatchCancelRef.current = null;
@@ -3724,19 +3818,22 @@ export const App: React.FC = () => {
     }
 
     const scopeKey = listScopeKey;
+    const controller = new AbortController();
     const last = lastEventsListFetchRef.current;
     const needHttp = !last || last.scope !== scopeKey || last.nonce !== eventsListNonce;
     const ns = effectiveNamespace || undefined;
 
     if (!needHttp) {
+      setEventLoading(false);
       setApplyingSelection(false);
     }
 
     if (needHttp) {
       setEventLoading(true);
       setError(null);
-      fetchResourceList<K8sItem>(effectiveClusterId, "events", ns)
+      fetchResourceList<K8sItem>(effectiveClusterId, "events", ns, controller.signal)
         .then(({ items, serverTimeMs }) => {
+          if (controller.signal.aborted) return;
           syncServerClock(serverTimeMs);
           const cur = activeClusterNsRef.current;
           if (currentViewRef.current !== "events") {
@@ -3748,6 +3845,7 @@ export const App: React.FC = () => {
             return;
           }
           setEventItems(items as K8sItem[]);
+          setSnapshotIssue("");
           setError(null);
           lastEventsListFetchRef.current = { scope: scopeKey, nonce: eventsListNonce };
           if (eventsManualRefreshToastRef.current) {
@@ -3756,11 +3854,13 @@ export const App: React.FC = () => {
           }
         })
         .catch((err: any) => {
+          if (controller.signal.aborted) return;
           if (eventsManualRefreshToastRef.current) {
             eventsManualRefreshToastRef.current = false;
             setToastMessage("刷新失败，请稍后重试");
           }
           const status = err?.response?.status;
+          setSnapshotIssue(status === 403 ? "暂无访问权限" : "加载失败，请刷新");
           const backendMsg = err?.response?.data?.error;
           if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
@@ -3768,21 +3868,25 @@ export const App: React.FC = () => {
           else setError(err?.message || "加载失败，请稍后重试");
         })
         .finally(() => {
+          if (controller.signal.aborted) return;
           setEventLoading(false);
           setApplyingSelection(false);
         });
     }
 
     const cancel = watchResourceList<K8sItem>(effectiveClusterId, "events", ns, {
+      onConnectionChange: setConnection,
       onEvent: (ev) => {
+        if (controller.signal.aborted) return;
         syncServerClock(ev.serverTimeMs);
         setEventItems((prev) => applyK8sNamespacedWatchEvent(prev, ev, effectiveNamespace));
       },
       onError: (err) => {
         // eslint-disable-next-line no-console
         console.error("events watch error:", err);
-        fetchResourceList<K8sItem>(effectiveClusterId, "events", ns)
+        fetchResourceList<K8sItem>(effectiveClusterId, "events", ns, controller.signal)
           .then(({ items, serverTimeMs }) => {
+            if (controller.signal.aborted) return;
             syncServerClock(serverTimeMs);
             if (!isCurrentScope()) return;
             if (currentViewRef.current !== "events") return;
@@ -3797,6 +3901,7 @@ export const App: React.FC = () => {
     resourceWatchCancelRef.current = cancel;
 
     return () => {
+      controller.abort();
       if (resourceWatchCancelRef.current) {
         resourceWatchCancelRef.current();
         resourceWatchCancelRef.current = null;
@@ -4147,16 +4252,21 @@ export const App: React.FC = () => {
     nodes: "Nodes",
   };
 
+  const targetRows = ({
+    pods, deployments: deploymentItems, statefulsets: statefulsetItems, configmaps: configMapItems,
+    persistentvolumeclaims: pvcItems, services: serviceItems, ingresses: ingressItems, secrets: secretsList.items,
+  } as Partial<Record<ResourceKind, Array<K8sItem | Pod | SecretSummary>>>)[currentView] ?? [];
   const filteredPods = useMemo(
     () =>
-      (ingressPodFilter
-        ? podsMatchingSelector(pods, ingressPodFilter.namespace, ingressPodFilter.selector)
-        : pods).filter((p) => {
+      (podFilter
+        ? "ownerUids" in podFilter ? ownedPods(pods, podFilter)
+          : podsMatchingSelector(pods, podFilter.namespace, podFilter.selector)
+        : locate(pods, exactTarget)).filter((p) => {
         const k = nameFilter.trim().toLowerCase();
         if (!k) return true;
         return p.metadata.name.toLowerCase().includes(k);
       }),
-    [pods, nameFilter, ingressPodFilter],
+    [pods, nameFilter, podFilter, exactTarget],
   );
 
   // Pods 全局提示：只要存在任意非“健康”标签就提示
@@ -4180,22 +4290,25 @@ export const App: React.FC = () => {
   );
 
   const filteredDeployments = useMemo(() => {
+    const rows = locate(deploymentItems, exactTarget);
     const k = nameFilter.trim().toLowerCase();
-    if (!k) return deploymentItems;
-    return deploymentItems.filter((i) => (i.metadata?.name ?? "").toLowerCase().includes(k));
-  }, [deploymentItems, nameFilter]);
+    if (!k) return rows;
+    return rows.filter((i) => (i.metadata?.name ?? "").toLowerCase().includes(k));
+  }, [exactTarget, deploymentItems, nameFilter]);
 
   const filteredStatefulSets = useMemo(() => {
+    const rows = locate(statefulsetItems, exactTarget);
     const k = nameFilter.trim().toLowerCase();
-    if (!k) return statefulsetItems;
-    return statefulsetItems.filter((i) => (i.metadata?.name ?? "").toLowerCase().includes(k));
-  }, [statefulsetItems, nameFilter]);
+    if (!k) return rows;
+    return rows.filter((i) => (i.metadata?.name ?? "").toLowerCase().includes(k));
+  }, [exactTarget, statefulsetItems, nameFilter]);
 
   const filteredIngresses = useMemo(() => {
+    const rows = locate(ingressItems, exactTarget);
     const k = nameFilter.trim();
-    if (!k) return ingressItems;
-    return ingressItems.filter((i) => ingressMatchesNameOrHostFilter(i, k));
-  }, [ingressItems, nameFilter]);
+    if (!k) return rows;
+    return rows.filter((i) => ingressMatchesNameOrHostFilter(i, k));
+  }, [exactTarget, ingressItems, nameFilter]);
 
   /** Ingress 排障模型（按全量 ingressItems 计算，供排序/主表/顶部提示复用） */
   const ingressTroubleshootByKey = useMemo(() => {
@@ -4268,10 +4381,11 @@ export const App: React.FC = () => {
   }, [serviceEndpointItems]);
 
   const filteredServices = useMemo(() => {
+    const rows = locate(serviceItems, exactTarget);
     const k = nameFilter.trim();
-    if (!k) return serviceItems;
-    return serviceItems.filter((i) => serviceMatchesNameFilter(i, k));
-  }, [serviceItems, nameFilter]);
+    if (!k) return rows;
+    return rows.filter((i) => serviceMatchesNameFilter(i, k));
+  }, [exactTarget, serviceItems, nameFilter]);
 
   const hasRiskyServices = useMemo(() => {
     for (const raw of serviceItems) {
@@ -4326,10 +4440,11 @@ export const App: React.FC = () => {
   ]);
 
   const filteredPvcs = useMemo(() => {
+    const rows = locate(pvcItems, exactTarget);
     const k = nameFilter.trim();
-    if (!k) return pvcItems;
-    return pvcItems.filter((i) => pvcMatchesNameFilter(i as PvcListRow, k));
-  }, [pvcItems, nameFilter]);
+    if (!k) return rows;
+    return rows.filter((i) => pvcMatchesNameFilter(i as PvcListRow, k));
+  }, [exactTarget, pvcItems, nameFilter]);
 
   const hasRiskyPvcs = useMemo(() => {
     for (const raw of pvcItems) {
@@ -4404,15 +4519,16 @@ export const App: React.FC = () => {
   }, [configMapItems, configMapRefsByKey, pods]);
 
   const filteredConfigMaps = useMemo(() => {
+    const rows = locate(configMapItems, exactTarget);
     const k = nameFilter.trim();
-    if (!k) return configMapItems;
-    return configMapItems.filter((cm) => {
+    if (!k) return rows;
+    return rows.filter((cm) => {
       const key = configMapKey(cm.metadata.namespace ?? "", cm.metadata.name);
       const refs = configMapRefsByKey.get(key) ?? deriveConfigMapReferences(pods, cm.metadata.namespace ?? "", cm.metadata.name);
       const risks = configMapRisksByKey.get(key) ?? deriveConfigMapRisks(cm, refs);
       return configMapMatchesFilter(cm, k, refs, risks);
     });
-  }, [configMapItems, configMapRefsByKey, configMapRisksByKey, nameFilter, pods]);
+  }, [exactTarget, configMapItems, configMapRefsByKey, configMapRisksByKey, nameFilter, pods]);
 
   const hasRiskyConfigMaps = useMemo(() => {
     for (const risks of configMapRisksByKey.values()) {
@@ -4775,6 +4891,12 @@ export const App: React.FC = () => {
     { key: "namespace", title: "Namespace", render: (i) => (i.metadata?.namespace as string) ?? "-" },
   ];
 
+  const visibleCount = ({
+    pods: filteredPods, deployments: filteredDeployments, statefulsets: filteredStatefulSets,
+    ingresses: filteredIngresses, services: filteredServices, persistentvolumeclaims: filteredPvcs,
+    configmaps: filteredConfigMaps, secrets: filteredSecrets, events: filteredEvents, nodes: filteredNodes,
+  } as Partial<Record<ResourceKind, unknown[]>>)[currentView]?.length ?? filteredResourceItems.length;
+  const emptyFilter = !visibleCount && (nameFilter.trim() || podFilter) && syncState === "实时同步";
   return (
     <div
       style={{
@@ -4848,12 +4970,19 @@ export const App: React.FC = () => {
             <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", marginBottom: 10 }}>
               目标集群：{deployScaleModal.clusterId} · {deployScaleModal.namespace}/{deployScaleModal.name} · 当前 {deployScaleModal.current}
             </div>
+            {confirmZero && <p role="alert">所有副本将停止服务，请再次确认缩容到 0。</p>}
+            <label style={{ color: "var(--wl-text-primary)", fontSize: 13 }}>操作原因（必填）
+              <textarea rows={2} maxLength={500} disabled={deployScaleSaving} value={deployScaleModal.auditReason}
+                style={{ width: "100%", marginBottom: 10, color: "inherit", background: "var(--wl-bg-input)" }}
+                onChange={e => setDeployScaleModal({ ...deployScaleModal, auditReason: e.currentTarget.value })} />
+            </label>
             <input
+              aria-label="目标副本数"
               type="number"
               min={0}
               step={1}
               value={deployScaleInput}
-              onChange={(e) => setDeployScaleInput(e.target.value)}
+              onChange={(e) => { setConfirmZero(false); setDeployScaleInput(e.target.value); }}
               disabled={deployScaleSaving}
               style={{
                 width: "100%",
@@ -4887,11 +5016,15 @@ export const App: React.FC = () => {
               </button>
               <button
                 type="button"
-                disabled={deployScaleSaving}
+                disabled={deployScaleSaving || !deployScaleModal.auditReason.trim()}
                 onClick={() => {
-                  const n = parseInt(deployScaleInput, 10);
-                  if (Number.isNaN(n) || n < 0) {
-                    setToastMessage("请输入非负整数副本数");
+                  const n = Number(deployScaleInput);
+                  if (!/^\d+$/.test(deployScaleInput) || n > 2_147_483_647) {
+                    setToastMessage("请输入 0 到 2147483647 之间的整数副本数");
+                    return;
+                  }
+                  if (n === 0 && !confirmZero) {
+                    setConfirmZero(true);
                     return;
                   }
                   setDeployScaleSaving(true);
@@ -4917,6 +5050,7 @@ export const App: React.FC = () => {
                       if (deployScaleModal.resource === "statefulset") {
                         setStatefulsetItems((prev) => mergeDeploymentIntoList(prev, data));
                       } else {
+                        trackOperation(deploymentOperation("扩缩容", data));
                         setDeploymentItems((prev) => mergeDeploymentIntoList(prev, data));
                       }
                       setDeployScaleModal(null);
@@ -4938,7 +5072,7 @@ export const App: React.FC = () => {
                   fontSize: 13,
                 }}
               >
-                {deployScaleSaving ? "提交中…" : "确定"}
+                {deployScaleSaving ? "提交中…" : confirmZero ? "确认缩容至 0" : "确定"}
               </button>
             </div>
           </div>
@@ -5003,6 +5137,7 @@ export const App: React.FC = () => {
                     ? "删除后不可恢复；若被工作负载引用，相关应用可能启动失败或配置异常。"
                   : undefined
         }
+        listCaption={batchConfirm?.failure}
         items={batchConfirm?.keys ?? []}
         variant={batchConfirm?.kind === "deployments-restart" ? "primary" : "danger"}
         busy={batchBusy}
@@ -5019,11 +5154,12 @@ export const App: React.FC = () => {
         description={actionConfirm?.description}
         items={actionConfirm?.items ?? []}
         variant={actionConfirm?.variant ?? "danger"}
+        requireReason
         onClose={() => setActionConfirm(null)}
-        onConfirm={async () => {
+        onConfirm={async (reason) => {
           const ac = actionConfirmRef.current;
           if (!ac) return;
-          await ac.onConfirm();
+          await ac.onConfirm(reason);
         }}
       />
       <header
@@ -5758,7 +5894,7 @@ export const App: React.FC = () => {
           data-collapsed={sidebarCollapsed ? "true" : "false"}
         >
           <div className="wl-sidebar-rail__nav" aria-hidden={sidebarCollapsed}>
-            <Sidebar currentView={currentView} onSelect={setCurrentView} edge="rail" />
+            <Sidebar currentView={currentView} onSelect={(view) => navigate(view, null)} edge="rail" />
           </div>
           <button
             type="button"
@@ -5992,28 +6128,13 @@ export const App: React.FC = () => {
                           : " · 所有命名空间"
                       )}{" "}
                       /{" "}
-                      {currentView === "pods"
-                        ? filteredPods.length
-                        : currentView === "deployments"
-                          ? filteredDeployments.length
-                          : currentView === "statefulsets"
-                            ? filteredStatefulSets.length
-                            : currentView === "ingresses"
-                              ? filteredIngresses.length
-                              : currentView === "services"
-                                ? filteredServices.length
-                                : currentView === "persistentvolumeclaims"
-                                  ? filteredPvcs.length
-                                  : currentView === "configmaps"
-                                    ? filteredConfigMaps.length
-                                  : currentView === "secrets"
-                                    ? filteredSecrets.length
-                                  : currentView === "events"
-                                    ? filteredEvents.length
-                                    : currentView === "nodes"
-                                      ? filteredNodes.length
-                                      : filteredResourceItems.length}
+                      {visibleCount}
                     </h3>
+                    {effectiveClusterId && <span role="status" style={{ fontSize: 12, color: "var(--wl-text-secondary)" }}>
+                      {syncState === "实时同步" ? "● " : ""}{syncState}
+                      {syncState === "正在重连" && lastSync && ` · 上次连接 ${new Date(lastSync).toLocaleTimeString()}`}
+                    </span>}
+                    {activeSort?.active && <ResourceJumpChip label="恢复默认排序" onClick={activeSort.reset} />}
                     {(currentView === "pods" ||
                       currentView === "deployments" ||
                       currentView === "statefulsets" ||
@@ -6030,42 +6151,33 @@ export const App: React.FC = () => {
                           setToastMessage("正在刷新列表...");
                           if (currentView === "pods") {
                             podsManualRefreshToastRef.current = true;
-                            setPodsListSort(null);
                             setSelectedPodKeys(new Set());
                             setPodsListNonce((n) => n + 1);
                           } else if (currentView === "deployments") {
                             deploymentsManualRefreshToastRef.current = true;
-                            setDeploymentsListSort(null);
                             setSelectedDeploymentKeys(new Set());
                             setDeploymentsListNonce((n) => n + 1);
                           } else if (currentView === "statefulsets") {
                             statefulsetsManualRefreshToastRef.current = true;
-                            setStatefulsetsListSort(null);
                             setStatefulsetsListNonce((n) => n + 1);
                           } else if (currentView === "ingresses") {
                             ingressesManualRefreshToastRef.current = true;
-                            setIngressesListSort(null);
                             setIngressesListNonce((n) => n + 1);
                             setPodsListNonce((n) => n + 1);
                           } else if (currentView === "services") {
                             servicesManualRefreshToastRef.current = true;
-                            setServicesListSort(null);
                             setServicesListNonce((n) => n + 1);
                           } else if (currentView === "persistentvolumeclaims") {
                             pvcsManualRefreshToastRef.current = true;
-                            setPvcsListSort(null);
                             setPvcsListNonce((n) => n + 1);
                           } else if (currentView === "configmaps") {
                             configMapsManualRefreshToastRef.current = true;
-                            setConfigMapsListSort(null);
                             setSelectedConfigMapKeys(new Set());
                             setConfigMapsListNonce((n) => n + 1);
                           } else if (currentView === "secrets") {
-                            setSecretsListSort(null);
                             setSecretsListNonce((n) => n + 1);
                           } else if (currentView === "events") {
                             eventsManualRefreshToastRef.current = true;
-                            setEventsListSort(null);
                             setEventsListNonce((n) => n + 1);
                           } else if (currentView === "nodes") {
                             if (effectiveClusterId) {
@@ -6074,7 +6186,6 @@ export const App: React.FC = () => {
                             setNodesAccessDenied(false);
                             setNodesAccessTechnicalSummary(null);
                             nodesManualRefreshToastRef.current = true;
-                            setNodesListSort(null);
                             setNodesListNonce((n) => n + 1);
                           }
                         }}
@@ -6100,6 +6211,9 @@ export const App: React.FC = () => {
                             <span className="wl-bulk-action-bar__hint">
                               {" "}
                               （其中 {podSelectedNotVisibleCount} 项当前未显示）
+                            <ResourceJumpChip label="仅保留可见项" onClick={() => setSelectedPodKeys(
+                                new Set([...selectedPodKeys].filter((key) => visiblePodKeysSet.has(key))),
+                              )} />
                             </span>
                           )}
                         </span>
@@ -6143,6 +6257,9 @@ export const App: React.FC = () => {
                             <span className="wl-bulk-action-bar__hint">
                               {" "}
                               （其中 {deploymentSelectedNotVisibleCount} 项当前未显示）
+                            <ResourceJumpChip label="仅保留可见项" onClick={() => setSelectedDeploymentKeys(
+                                new Set([...selectedDeploymentKeys].filter((key) => visibleDeploymentKeysSet.has(key))),
+                              )} />
                             </span>
                           )}
                         </span>
@@ -6197,6 +6314,9 @@ export const App: React.FC = () => {
                             <span className="wl-bulk-action-bar__hint">
                               {" "}
                               （其中 {configMapSelectedNotVisibleCount} 项当前未显示）
+                            <ResourceJumpChip label="仅保留可见项" onClick={() => setSelectedConfigMapKeys(
+                                new Set([...selectedConfigMapKeys].filter((key) => visibleConfigMapKeysSet.has(key))),
+                              )} />
                             </span>
                           )}
                         </span>
@@ -6333,14 +6453,19 @@ export const App: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  {currentView === "pods" && ingressPodFilter && (
+                  {trail.map((entry, index) => (
+                    <ResourceJumpChip key={index} label={`← ${viewTitle[entry.view]}`} title="返回排障位置" onClick={() => returnTo(index)} />
+                  ))}
+                  {exactTarget && <ResourceJumpChip label={`定位：${exactTarget.namespace}/${exactTarget.name} ×`}
+                    title="清除精确定位" onClick={() => setExactTarget(null)} />}
+                  {currentView === "pods" && podFilter && (
                     <button
                       type="button"
                       style={{ color: "var(--wl-text-primary)", background: "var(--wl-bg-elevated)", border: "1px solid var(--wl-border-subtle)", borderRadius: 6, cursor: "pointer", overflowWrap: "anywhere" }}
-                      title="清除 Service 标签选择器筛选"
-                      onClick={() => setIngressPodFilter(null)}
+                      title="清除关联筛选"
+                      onClick={() => setPodFilter(null)}
                     >
-                      Service：{ingressPodFilter.namespace}/{ingressPodFilter.serviceName} ×
+                      {"ownerUids" in podFilter ? podFilter.workload : "Service"}：{podFilter.namespace}/{"ownerUids" in podFilter ? podFilter.name : podFilter.serviceName} ×
                     </button>
                   )}
                   <ClearableSearchInput
@@ -6376,7 +6501,19 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          <div
+          {visibleTasks.length > 0 && <OperationProgress tasks={visibleTasks}
+            rows={operationRows} synced={syncState === "实时同步"}
+            clear={() => setOperations(prev => prev.filter(task => taskView(task) !== currentView))}
+            locate={task => navigate(currentView, { name: task.name, namespace: task.namespace, uid: task.uid })} />}
+          {exactTarget && syncState === "实时同步" && !applyingSelection &&
+            !locate(targetRows, exactTarget).length && (
+              <div className="wl-context">
+                {exactTarget.uid && locate(targetRows, { ...exactTarget, uid: undefined }).length
+                  ? <>原实例已被替换。<ResourceJumpChip label="查看当前同名资源" onClick={() => setExactTarget({ ...exactTarget, uid: undefined })} /></>
+                  : "当前列表未找到目标资源，可能已删除。"}
+              </div>
+            )}
+          <div ref={listPane}
             style={{
               flex: 1,
               minHeight: 0,
@@ -6385,8 +6522,16 @@ export const App: React.FC = () => {
             }}
           >
             {!loading && clusters.length > 0 && activeClusterId && (
-              currentView === "pods" ? (
+              syncState.includes("权限") ? (
+                <ResourceAccessDeniedState resourceLabel={currentView} description="请联系管理员核对当前作用域的列表和订阅权限，授权后刷新列表。" />
+              ) : emptyFilter ? (
+                <div className="wl-context">
+                  未找到匹配资源
+                  <ResourceJumpChip label="清除筛选" onClick={() => { setNameFilter(""); setPodFilter(null); }} />
+                </div>
+              ) : currentView === "pods" ? (
                 <>
+                  {!pods.length && !exactTarget && syncState === "实时同步" && <div className="wl-context">当前作用域暂无 Pod</div>}
                   <table
                     style={{
                       width: podTableTotalWidth,
@@ -6657,6 +6802,7 @@ export const App: React.FC = () => {
                                           onConfirm: async (auditReason) => {
                                             try {
                                               await deletePod(effectiveClusterId, ns, name, auditReason);
+                                              trackOperation({ ...p.metadata, action: "删除", started: Date.now() });
                                               trackUsage({
                                                 event: "delete_pod",
                                                 resource: "pod",
@@ -6939,17 +7085,16 @@ export const App: React.FC = () => {
                                     disabled={rowBusy}
                                     onClick={() => {
                                       setDeploymentMenuOpenKey(null);
+                                      setConfirmZero(false);
                                       setDeployScaleInput(String(d.spec?.replicas ?? 0));
                                       if (!effectiveClusterId) return;
-                                      requestAuditReason("扩缩容", [`${ns}/${dname}`], (auditReason) => {
-                                        setDeployScaleModal({
-                                          clusterId: effectiveClusterId,
-                                          namespace: ns,
-                                          name: dname,
-                                          current: d.spec?.replicas ?? 0,
-                                          resource: "deployment",
-                                          auditReason,
-                                        });
+                                      setDeployScaleModal({
+                                        clusterId: effectiveClusterId,
+                                        namespace: ns,
+                                        name: dname,
+                                        current: d.spec?.replicas ?? 0,
+                                        resource: "deployment",
+                                        auditReason: "",
                                       });
                                     }}
                                   >
@@ -6975,6 +7120,7 @@ export const App: React.FC = () => {
                                           setDeploymentRowBusyKey(menuKey);
                                           try {
                                             const data = await restartDeployment(effectiveClusterId, ns, dname, auditReason);
+                                            trackOperation(deploymentOperation("重启", data));
                                             trackUsage({
                                               event: "restart_deployment",
                                               resource: "deployment",
@@ -7339,17 +7485,16 @@ export const App: React.FC = () => {
                                       disabled={rowBusy}
                                       onClick={() => {
                                         setStatefulsetMenuOpenKey(null);
+                                        setConfirmZero(false);
                                         setDeployScaleInput(String(s.spec?.replicas ?? 0));
                                         if (!effectiveClusterId) return;
-                                        requestAuditReason("扩缩容", [`${ns}/${sname}`], (auditReason) => {
-                                          setDeployScaleModal({
-                                            clusterId: effectiveClusterId,
-                                            namespace: ns,
-                                            name: sname,
-                                            current: s.spec?.replicas ?? 0,
-                                            resource: "statefulset",
-                                            auditReason,
-                                          });
+                                        setDeployScaleModal({
+                                          clusterId: effectiveClusterId,
+                                          namespace: ns,
+                                          name: sname,
+                                          current: s.spec?.replicas ?? 0,
+                                          resource: "statefulset",
+                                          auditReason: "",
                                         });
                                       }}
                                     >
@@ -7801,6 +7946,7 @@ export const App: React.FC = () => {
                                                                   name0,
                                                                   auditReason,
                                                                 );
+                                                                trackOperation({ ...p.metadata, action: "删除", started: Date.now() });
                                                                 trackUsage({
                                                                   event: "delete_pod",
                                                                   resource: "pod",
@@ -8283,7 +8429,7 @@ export const App: React.FC = () => {
                                                 <ResourceJumpChip
                                                   label="Services"
                                                   compact
-                                                  onClick={() => jumpIngressToServices(r.serviceName)}
+                                                  onClick={() => jumpIngressToServices(r.serviceName, ing.metadata.namespace)}
                                                   title="打开 Services 列表并过滤此名称"
                                                 />
                                                 <ResourceJumpChip
@@ -8769,8 +8915,18 @@ export const App: React.FC = () => {
                   copyText={copyName}
                 />
               )}
-              {!describeLoading && describeTarget.kind === "pod" && describePodData && (
+              {!describeLoading && describeTarget.kind === "pod" && describePodData &&
+                describePodData.pod.metadata.uid === describeTarget.uid && (
                 <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                  <PodDiagnostics data={describePodData} canExec={canPodExec} jump={jumpFromEventToResource}
+                    open={(type, container, previous) => {
+                      if (!pods.some(p => p.metadata.uid === describePodData.pod.metadata.uid)) {
+                        setDescribeError("当前列表中已找不到原 Pod，请刷新后重试");
+                        return;
+                      }
+                      openPanelTab(type, describePodData.pod, container, previous);
+                      setDescribeTarget(null);
+                    }} />
                   <section>
                     <h4 style={{ margin: "0 0 8px", fontSize: 13, color: "var(--wl-text-primary)" }}>基本信息</h4>
                     <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", lineHeight: 1.6 }}>
@@ -8813,42 +8969,18 @@ export const App: React.FC = () => {
                     </section>
                   )}
 
-                  {describePodData.pod.spec?.containers && describePodData.pod.spec.containers.length > 0 && (
-                    <section>
-                      <h4 style={{ margin: "0 0 8px", fontSize: 13, color: "var(--wl-text-primary)" }}>Containers</h4>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12 }}>
-                        {describePodData.pod.spec.containers.map((c) => (
-                          <div
-                            key={c.name}
-                            style={{
-                              border: "1px solid var(--wl-border-subtle)",
-                              borderRadius: 6,
-                              padding: 8,
-                              backgroundColor: "var(--wl-bg-table)",
-                            }}
-                          >
-                            <div style={{ fontWeight: 600, marginBottom: 4 }}>{c.name}</div>
-                            <div style={{ color: "var(--wl-text-secondary)", lineHeight: 1.6 }}>
-                              <div>Image：{c.image ?? "-"}</div>
-                              {c.ports && c.ports.length > 0 && (
-                                <div>
-                                  Ports：{" "}
-                                  {c.ports
-                                    .map((p) => `${p.containerPort}/${p.protocol ?? "TCP"}`)
-                                    .join(", ")}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-                  )}
-
-                  <DescribeEventsSection events={describePodData.events ?? []} />
+                  {describePodData.eventsUnavailable && <div>关联事件不可用，仅显示容器时间线</div>}
+                  <DescribeEventsSection title="事件与容器时间线" events={podTimeline(describePodData)} />
                 </div>
               )}
               {!describeLoading && describeTarget.kind === "deployment" && describeDeploymentData && (
+                <>
+                {describeDeploymentData.view.replicaSetUids ? (
+                  <ResourceJumpChip label="查看所属 Pods" onClick={() => navigate("pods", null, {
+                    workload: "Deployment", name: describeTarget.name, namespace: describeTarget.namespace,
+                    ownerUids: describeDeploymentData.view.replicaSetUids ?? [],
+                  })} />
+                ) : <span>ReplicaSet 关联数据不可用</span>}
                 <DeploymentDescribeContent
                   view={describeDeploymentData.view}
                   events={describeDeploymentData.events ?? []}
@@ -8857,8 +8989,14 @@ export const App: React.FC = () => {
                     listAgeNow,
                   )}
                 />
+                </>
               )}
               {!describeLoading && describeTarget.kind === "statefulset" && describeStatefulSetData && (
+                <>
+                {describeTarget.uid && <ResourceJumpChip label="查看所属 Pods" onClick={() => navigate("pods", null, {
+                  workload: "StatefulSet", name: describeTarget.name, namespace: describeTarget.namespace,
+                  ownerUids: [describeTarget.uid!],
+                })} />}
                 <StatefulSetDescribeContent
                   view={describeStatefulSetData.view}
                   events={describeStatefulSetData.events ?? []}
@@ -8869,6 +9007,7 @@ export const App: React.FC = () => {
                   childPods={describeStsChildPods}
                   stsName={describeTarget.name}
                 />
+                </>
               )}
               {!describeLoading && describeTarget.kind === "ingress" && (
                 <IngressDescribeContent
@@ -8892,6 +9031,7 @@ export const App: React.FC = () => {
                     { creationTimestamp: describeServiceData?.view?.creationTimestamp },
                     listAgeNow,
                   )}
+                  onJumpSelector={jumpIngressToPods}
                   onJumpPods={jumpServiceToPods}
                   onJumpIngress={jumpServiceToIngress}
                   onCopyName={copyName}
@@ -8916,11 +9056,7 @@ export const App: React.FC = () => {
                   now={listAgeNow}
                   pods={describeSecretPods}
                   onCopy={copyName}
-                  onJumpPod={(name) => {
-                    setDescribeTarget(null);
-                    setCurrentView("pods");
-                    queueMicrotask(() => setNameFilter(name));
-                  }}
+                  onJumpPod={jumpServiceToPods}
                 />
               )}
               {!describeLoading && describeTarget.kind === "pvc" && (

@@ -2,6 +2,11 @@
 
 > 本文件用于记录开发过程中的关键变更，按功能域持续补充。
 
+## 2026-12-15
+
+- 企业线第三阶段增加排障路径返回、UID 定位、Pod 容器时间线、工作负载和网络关联、同步状态与变更跟踪。刷新保留排序，普通操作合并原因和确认，YAML 及 ConfigMap 文本键支持保存前差异预览。详见[资源列表手册](../guide/resource-lists.md)。
+- 前端在 web/ 使用 Node 24 执行 `npm run typecheck`、`npm test`、`npm run build`。执行 `npm run test:e2e` 运行模拟接口的浏览器回归。使用 Playwright 对应的 Chromium 或通过 `CHROMIUM_PATH` 指定可执行文件。浏览器测试自行启动本地 Vite 服务，不需要连接集群。后端在 server/ 执行 `go test -count=1 ./...`。
+
 ## 2026-12-14
 
 - 修复上翻大日志触发 HTTP 413 的问题。历史预览使用循环缓冲区保留最近 4 MiB，超限时返回 HTTP 200 和 `X-Log-Truncated: true`。前端提示到达上限并停止上翻请求，完整下载仍走独立的流式接口。

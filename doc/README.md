@@ -12,6 +12,7 @@
 
 ## 用户手册（guide）
 
+- [跨资源排障、列表同步与操作进度](./guide/resource-lists.md#跨资源排障与同步状态)
 - [Pods 使用手册](./guide/pods.md)
 - [登录、用户与作用域权限](./guide/authentication.md)
 - [Deployments 使用手册](./guide/deployments.md)

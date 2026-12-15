@@ -13,6 +13,7 @@ export function useSecretsList(
   pageVisible: boolean,
   syncServerClock: (time?: number) => void,
 ) {
+  const [connection, setConnection] = useState("连接中");
   const [state, setState] = useState<{
     scopeKey: string;
     items: SecretSummary[];
@@ -22,6 +23,7 @@ export function useSecretsList(
 
   useEffect(() => {
     if (!clusterId || !pageVisible) return;
+    setConnection("连接中");
     const controller = new AbortController();
     let stopWatch: (() => void) | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -42,6 +44,7 @@ export function useSecretsList(
         setState({ scopeKey, items, loading: false, error: null });
         stopWatch = watchResourceList<SecretSummary>(clusterId, "secrets", namespace, {
           resourceVersion,
+          onConnectionChange: setConnection,
           onEvent: (event) => {
             if (controller.signal.aborted) return;
             syncServerClock(event.serverTimeMs);
@@ -88,6 +91,6 @@ export function useSecretsList(
   }, [clusterId, namespace, scopeKey, revision, pageVisible, syncServerClock]);
 
   return state.scopeKey === scopeKey
-    ? state
-    : { items: emptyItems, loading: !!clusterId, error: null };
+    ? { ...state, connection }
+    : { connection: "连接中", items: emptyItems, loading: !!clusterId, error: null };
 }
