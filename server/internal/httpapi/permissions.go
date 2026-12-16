@@ -3,9 +3,11 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"weblens/server/internal/auth"
@@ -20,6 +22,8 @@ const (
 	auditResourceNameContextKey = "weblensAuditResourceName"
 	auditDetailContextKey       = "weblensAuditDetail"
 )
+
+var auditWriteFailures atomic.Uint64
 
 var (
 	errAuditReasonRequired = errors.New("本次资源操作的原因是强制必填项")
@@ -195,7 +199,11 @@ func recordRequestAuditWithResult(
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_ = store.RecordAudit(ctx, record)
+	if err := store.RecordAudit(ctx, record); err != nil {
+		// The handler has already run. Never replay the operation or log its payload.
+		log.Printf("ERROR audit_write_failed request_id=%s user_id=%d action=%s result=%s status=%d failures_total=%d error_type=%T",
+			c.Writer.Header().Get("X-Request-ID"), user.ID, action, result, status, auditWriteFailures.Add(1), err)
+	}
 }
 
 func resourceNameFromPath(path string) string {

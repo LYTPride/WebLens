@@ -25,7 +25,7 @@ const miniTd: React.CSSProperties = {
 type Props = {
   pods: Pod[];
   onCopyName: (name: string) => void;
-  onJumpPods?: (podName: string) => void;
+  onJumpPods?: (podName: string, namespace?: string, uid?: string) => void;
 };
 
 export function DescribePodReferencesTable({ pods, onCopyName, onJumpPods }: Props) {
@@ -66,7 +66,7 @@ export function DescribePodReferencesTable({ pods, onCopyName, onJumpPods }: Pro
                     <ResourceJumpChip
                       label="Pods"
                       compact
-                      onClick={() => onJumpPods(name)}
+                      onClick={() => onJumpPods(name, pod.metadata.namespace, pod.metadata.uid)}
                       title="打开 Pods 并过滤"
                     />
                   ) : (

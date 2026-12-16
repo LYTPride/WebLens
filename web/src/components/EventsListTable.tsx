@@ -1,6 +1,5 @@
 import React from "react";
 import { ResizableTh } from "./ResizableTh";
-import { ResourceSortArrows } from "./ResourceSortArrows";
 import {
   isEventSortableColumnKey,
   type EventSortRow,
@@ -118,7 +117,7 @@ export type EventsListTableProps = {
   totalWidth: number;
   listAgeNow: number;
   openDescribe: (row: EventSortRow) => void;
-  onJumpToResource: (involvedKind: string | undefined, nameFilter: string) => void;
+  onJumpToResource: (involvedKind: string | undefined, nameFilter: string, namespace?: string, uid?: string) => void;
   nodesNavBlocked?: boolean;
 };
 
@@ -182,15 +181,10 @@ export function EventsListTable({
               <ResizableTh
                 key={k}
                 label={columnLabel(k)}
-                sortTrailing={
-                  sk != null && isEventSortableColumnKey(sk) ? (
-                    <ResourceSortArrows
-                      activeDirection={listSort?.key === sk ? listSort.direction : null}
-                      onPickAsc={() => setListSort({ key: sk, direction: "asc" })}
-                      onPickDesc={() => setListSort({ key: sk, direction: "desc" })}
-                    />
-                  ) : undefined
-                }
+                sort={sk != null && isEventSortableColumnKey(sk) ? {
+                  direction: listSort?.key === sk ? listSort.direction : null,
+                  onChange: (direction) => setListSort({ key: sk, direction }),
+                } : undefined}
                 width={columnWidths[k] ?? EVENT_COLUMN_DEFAULTS[k]}
                 thBase={thStyle}
                 onResizeStart={beginResize(k)}
@@ -275,7 +269,7 @@ export function EventsListTable({
                         }
                         onClick={() => {
                           if (view === "nodes" && nodesNavBlocked) return;
-                          onJumpToResource(row.involvedObject?.kind, filterName);
+                          onJumpToResource(row.involvedObject?.kind, filterName, row.involvedObject?.namespace ?? row.metadata?.namespace, row.involvedObject?.uid);
                         }}
                       />
                     ) : null}

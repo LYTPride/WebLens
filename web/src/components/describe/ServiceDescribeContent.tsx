@@ -1,3 +1,4 @@
+import type { IngressPodFilter } from "../../utils/ingressTroubleshoot";
 import React, { useState } from "react";
 import type { K8sEvent, ServiceDescribeView } from "../../api";
 import { DescribeEventsSection } from "./DescribeEventsSection";
@@ -98,7 +99,8 @@ export type ServiceDescribeContentProps = {
   view?: ServiceDescribeView | null;
   events: K8sEvent[];
   ageLabel: string;
-  onJumpPods?: (podName: string) => void;
+  onJumpSelector: (filter: IngressPodFilter) => void;
+  onJumpPods?: (podName: string, namespace?: string, uid?: string) => void;
   onJumpIngress?: (ingressName: string) => void;
   onCopyName: (name: string) => void;
 };
@@ -107,6 +109,7 @@ export function ServiceDescribeContent({
   view,
   events,
   ageLabel,
+  onJumpSelector,
   onJumpPods,
   onJumpIngress,
   onCopyName,
@@ -115,10 +118,27 @@ export function ServiceDescribeContent({
     return <div style={{ fontSize: 12, color: "var(--wl-text-secondary)" }}>暂无 Describe 数据</div>;
   }
 
+  const selector = view.selector;
+  const total = view.endpointReadyCount + view.endpointNotReadyCount;
+  const diagnosis = view.type === "ExternalName" ? "外部域名，未验证远端可用性"
+    : view.endpointIssue || (!total ? "没有端点地址" : !view.endpointReadyCount ? "当前无就绪端点"
+      : view.endpointNotReadyCount ? "部分端点未就绪" : "已发现就绪端点");
   const noEndpoints = view.endpointReadyCount === 0 && view.endpointNotReadyCount === 0;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <section className="wl-context">
+        <strong>{view.name} → {diagnosis}</strong>
+        {!view.endpointIssue && view.type !== "ExternalName" && <div>Endpoints · {view.endpointReadyCount} / {total} 就绪</div>}
+        {selector && Object.keys(selector).length > 0 && (
+          <ResourceJumpChip label="查看选择器匹配的 Pods" onClick={() =>
+            onJumpSelector({ serviceName: view.name, namespace: view.namespace, selector })} />
+        )}
+        {view.endpointRows?.filter(row => !row.ready && row.podName).map(row => (
+          <div key={row.ip}>未就绪 · {row.ip} {onJumpPods &&
+            <ResourceJumpChip label={row.podName!} onClick={() => onJumpPods(row.podName!, view.namespace, row.podUid)} />}</div>
+        ))}
+      </section>
       <section>
         <h4 style={sectionTitle}>基本信息</h4>
         <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", lineHeight: 1.6 }}>
@@ -187,14 +207,7 @@ export function ServiceDescribeContent({
       <section>
         <h4 style={sectionTitle}>Endpoints</h4>
         <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", marginBottom: 8, lineHeight: 1.5 }}>
-          <div>
-            Ready：{view.endpointReadyCount}，NotReady：{view.endpointNotReadyCount}
-          </div>
-          {noEndpoints && (
-            <div style={{ color: "#f97316", marginTop: 6, fontWeight: 600 }}>
-              当前无 Endpoints 地址，请检查 Pod / selector / Endpoints 对象。
-            </div>
-          )}
+          {view.endpointIssue || (noEndpoints && view.type !== "ExternalName" ? "请检查 Pod、选择器及端点配置" : null)}
         </div>
         {!view.endpointRows?.length && !noEndpoints ? (
           <div style={{ fontSize: 12, color: "var(--wl-text-muted)" }}>暂无地址行</div>
@@ -248,7 +261,7 @@ export function ServiceDescribeContent({
                         <ResourceJumpChip
                           label="Pods"
                           compact
-                          onClick={() => onJumpPods(r.podName!)}
+                          onClick={() => onJumpPods(r.podName!, view.namespace, r.podUid)}
                           title="打开 Pods 并过滤"
                         />
                       ) : (
@@ -269,7 +282,7 @@ export function ServiceDescribeContent({
           关联 Pods（selector 命中，健康标签与列表一致）
         </div>
         {!view.relatedPods?.length ? (
-          <div style={{ fontSize: 12, color: "var(--wl-text-muted)" }}>无匹配 Pod 或当前无 selector</div>
+          <div style={{ fontSize: 12, color: "var(--wl-text-muted)" }}>{view.relatedPodsUnavailable ? "关联 Pod 数据不可用" : "无匹配 Pod 或当前无 selector"}</div>
         ) : (
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", backgroundColor: "var(--wl-describe-table-bg)" }}>
@@ -299,7 +312,7 @@ export function ServiceDescribeContent({
                         <ResourceJumpChip
                           label="Pods"
                           compact
-                          onClick={() => onJumpPods(p.name)}
+                          onClick={() => onJumpPods(p.name, view.namespace, p.uid)}
                           title="打开 Pods 并过滤"
                         />
                       ) : (

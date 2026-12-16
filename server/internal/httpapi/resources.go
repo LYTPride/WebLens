@@ -304,12 +304,45 @@ func itoa(v int) string {
 
 // PodDescribeResponse 封装 Pod 及其相关 Events，用于前端做「Describe Pod」视图
 type PodDescribeResponse struct {
-	Pod    *corev1.Pod    `json:"pod"`
-	Events []corev1.Event `json:"events"`
+	Workload            *metav1.OwnerReference `json:"workload,omitempty"`
+	Services            []string               `json:"services,omitempty"`
+	ServicesUnavailable bool                   `json:"servicesUnavailable,omitempty"`
+	EventsUnavailable   bool                   `json:"eventsUnavailable,omitempty"`
+	Pod                 *corev1.Pod            `json:"pod"`
+	Events              []corev1.Event         `json:"events"`
 }
 
 func podDescribeCacheKey(clusterID, ns, name string) string {
 	return strings.Join([]string{clusterID, ns, name}, "|")
+}
+
+// These are optional, same-namespace links. Never infer a Deployment from a name prefix.
+func podLinks(ctx context.Context, client kubernetes.Interface, pod *corev1.Pod) PodDescribeResponse {
+	result := PodDescribeResponse{Pod: pod, Workload: metav1.GetControllerOf(pod)}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if owner := result.Workload; owner != nil && owner.Kind == "ReplicaSet" && owner.APIVersion == "apps/v1" {
+		rs, err := client.AppsV1().ReplicaSets(pod.Namespace).Get(ctx, owner.Name, metav1.GetOptions{})
+		if err == nil && rs.UID == owner.UID {
+			if parent := metav1.GetControllerOf(rs); parent != nil && parent.Kind == "Deployment" && parent.APIVersion == "apps/v1" {
+				result.Workload = parent
+			}
+		}
+	}
+	if len(pod.Labels) > 0 {
+		services, err := client.CoreV1().Services(pod.Namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			result.ServicesUnavailable = true
+		} else {
+			for _, svc := range services.Items {
+				if len(svc.Spec.Selector) > 0 && selectorMatches(pod.Labels, svc.Spec.Selector) {
+					result.Services = append(result.Services, svc.Name)
+				}
+			}
+			sort.Strings(result.Services)
+		}
+	}
+	return result
 }
 
 func getPodDescribeFromCache(key string) (PodDescribeResponse, bool) {
@@ -673,6 +706,7 @@ func registerResourceRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.St
 			return
 		}
 
+		resp := podLinks(ctx, client, pod)
 		// 使用 FieldSelector 只拉取与该 Pod 相关的 Events，减少无关数据和传输量
 		selector := fields.AndSelectors(
 			fields.OneTermEqualSelector("involvedObject.kind", "Pod"),
@@ -691,7 +725,8 @@ func registerResourceRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.St
 		if err != nil {
 			// describe 里 Events 不是强依赖，失败时仅返回 Pod
 			log.Printf("describe pod=%s/%s list events error: %v", ns, name, err)
-			c.JSON(http.StatusOK, &PodDescribeResponse{Pod: pod, Events: nil})
+			resp.EventsUnavailable = true
+			c.JSON(http.StatusOK, &resp)
 			return
 		}
 
@@ -709,10 +744,7 @@ func registerResourceRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.St
 			return ti.Time.Before(tj.Time)
 		})
 
-		resp := PodDescribeResponse{
-			Pod:    pod,
-			Events: related,
-		}
+		resp.Events = related
 		setPodDescribeCache(cacheKey, resp)
 		c.JSON(http.StatusOK, &resp)
 	})

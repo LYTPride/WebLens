@@ -176,8 +176,6 @@
   --wl-access-denied-card-bg: rgba(15, 23, 42, 0.96);
   --wl-access-denied-card-shadow: 0 12px 40px rgba(0, 0, 0, 0.38);
 
-  /* 侧栏曲线把手：仅 hover 凸出区域 */
-  --wl-sidebar-grip-hover-bg: rgba(71, 85, 105, 0.46);
 
   /*
    * 全局原生 <button> 默认 hover：在内联 background 之上叠一层（见 global.css）。
@@ -363,7 +361,6 @@
   --wl-access-denied-card-bg: var(--wl-bg-modal);
   --wl-access-denied-card-shadow: var(--wl-shadow-modal);
 
-  --wl-sidebar-grip-hover-bg: rgba(148, 163, 184, 0.22);
 
   --wl-btn-overlay-hover: rgba(15, 23, 42, 0.07);
 
