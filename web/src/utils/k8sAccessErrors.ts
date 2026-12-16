@@ -23,6 +23,7 @@ function backendErrorText(err: unknown): string {
  * Forbidden / Unauthorized / 常见 500 包装下的 RBAC 拒绝文案（如 nodes is forbidden: User ... cannot list ...）
  */
 export function isK8sAccessDeniedError(err: unknown): boolean {
+  if ((err as { response?: { data?: { code?: string } } })?.response?.data?.code === "KUBERNETES_FORBIDDEN") return true;
   const status = httpStatusFromError(err);
   if (status === 401 || status === 403) return true;
   const text = backendErrorText(err).toLowerCase();

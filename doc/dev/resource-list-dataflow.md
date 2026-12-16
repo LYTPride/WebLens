@@ -18,7 +18,7 @@ raw state → 派生（Status / 健康 / 排序键等）→ 筛选 / 排序 / �
 - **刷新列表**：递增对应 `*ListNonce`，强制重新 list **当前资源类型**；不替代 watch，watch 在 effect 中继续订阅。
 - **Pod 健康标签**：列表与 **Pods Watch** 均由后端输出 `PodWithHealth`，避免仅用 apiserver 裸 Pod 覆盖后丢失 `healthLabel`。
 - **Age 与时间基准**：列表与 watch 响应携带 **`serverTimeMs`**；前端用 `serverClock.ts` 做锚点 + `performance.now()` 推进逻辑「当前集群时间」，Age 与按 Age 排序与之对齐；本机与集群时间差过大时列表区有轻量提示。详见 [`RESOURCE_LIST_ARCHITECTURE.md`](../../web/src/resourceList/RESOURCE_LIST_ARCHITECTURE.md) 中「服务端时间基准」一节。
-- **Watch 缺口**：连接建立/重连、页面从隐藏恢复等场景可触发 **节流后的 list 合并**（`mergeListSnapshot.ts`），补漏事件而非替代 watch。详见同文档「Watch 缺口与 list 合并补齐」。
+- **Watch 缺口**：常规命名空间列表由 `useResourceList` 负责恢复订阅和重放在途增量。Pods、Nodes 与 Secrets 各自保留专用策略。
 - **访问拒绝（401/403 / forbidden 等）**：对 **Nodes** 等资源，list/watch 若判定为 RBAC 类拒绝，进入 **受限态 UI**，并按 `clusterId + resourceKey` 缓存 **`denied`**，同集群重复进入可减少无效请求；`watchResourceList` 可通过 **`shouldReconnect: false`** 避免 403 循环重连。用户说明见 [资源列表手册 · Nodes 与访问权限](../guide/resource-lists.md)。
 
 ## 作用域切换与工作区隔离
@@ -41,7 +41,7 @@ raw state → 派生（Status / 健康 / 排序键等）→ 筛选 / 排序 / �
 | 职责 | 路径 |
 |------|------|
 | Watch 归约（共享） | `web/src/resourceList/watchEventReducer.ts` |
-| 列表与 watch 编排 | `web/src/pages/App.tsx` |
+| 列表与 watch 编排 | `web/src/resourceList/useResourceList.ts`、`web/src/hooks/useSecretsList.ts`、`web/src/pages/App.tsx` |
 | Watch 客户端与重连 | `web/src/api.ts`（`watchPods` / `watchResourceList`；可选 `shouldReconnect` 抑制 401/403 重连） |
 | 资源无权限受限态（通用 UI） | `web/src/components/ResourceAccessDeniedState.tsx` |
 | RBAC 拒绝判定与摘要 | `web/src/utils/k8sAccessErrors.ts` |
@@ -51,13 +51,13 @@ raw state → 派生（Status / 健康 / 排序键等）→ 筛选 / 排序 / �
 | Age 格式化与排序用秒数 | `web/src/utils/k8sCreationTimestamp.ts`、`resourceListSort.ts` |
 | Watch 缺口 list 合并 | `web/src/resourceList/mergeListSnapshot.ts` |
 | Pod 表格 Status 派生 | `web/src/utils/podTableStatus.ts` |
-| 服务端 Pods watch 带健康字段 | `server/internal/httpapi/resources.go`（`watchPodsStream`） |
-| HTTP list 极短软缓存 | 同文件 `listCache`（仅 List，非 Watch） |
+| 服务端 Pods watch 带健康字段 | `server/internal/httpapi/pods.go`（`watchPodsStream`） |
+| HTTP list 极短软缓存 | `server/internal/httpapi/resources.go` 的 `listCache`（仅 List，非 Watch） |
 | PVC 列表表格与列派生 | `web/src/components/PVCListTable.tsx`、`web/src/utils/pvcTable.ts` |
 | PVC describe / 运维 API | `server/internal/httpapi/pvc_ops.go` |
 | Events 列表表格与列/Involved 派生 | `web/src/components/EventsListTable.tsx`、`web/src/utils/eventTable.ts` |
 | Events 默认/列排序比较 | `web/src/utils/resourceListSort.ts`（`compareEventsDefaultTriage`、`compareEventsForSort`） |
-| Events Watch 缺口合并编排 | `web/src/pages/App.tsx` → `runEventsWatchGapFill` |
+| Events Watch 缺口合并编排 | `web/src/resourceList/useResourceList.ts` |
 
 ## 用户向说明
 

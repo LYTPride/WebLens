@@ -44,12 +44,12 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -89,7 +89,7 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			if msg == "" {
 				msg = err.Error()
 			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": msg})
 			return
 		}
 		items := parseFileEntries(stdout)
@@ -104,18 +104,18 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			Path string `json:"path"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Path) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 path"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 path"})
 			return
 		}
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -135,7 +135,7 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			if msg == "" {
 				msg = err.Error()
 			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": msg})
 			return
 		}
 		c.Status(http.StatusOK)
@@ -150,18 +150,18 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			To   string `json:"to"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.From) == "" || strings.TrimSpace(body.To) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 from/to"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 from/to"})
 			return
 		}
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -182,7 +182,7 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			if msg == "" {
 				msg = err.Error()
 			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": msg})
 			return
 		}
 		c.Status(http.StatusOK)
@@ -196,18 +196,18 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			Paths []string `json:"paths"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil || len(body.Paths) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 paths"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 paths"})
 			return
 		}
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -219,7 +219,7 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			quoted = append(quoted, fmt.Sprintf("'%s'", strings.ReplaceAll(p, `'`, `'\''`)))
 		}
 		if len(quoted) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "paths 为空"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "paths 为空"})
 			return
 		}
 
@@ -238,7 +238,7 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			if msg == "" {
 				msg = err.Error()
 			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": msg})
 			return
 		}
 		c.Status(http.StatusOK)
@@ -250,18 +250,18 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 		container := c.Query("container")
 		paths := c.QueryArray("path")
 		if len(paths) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 path"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 path"})
 			return
 		}
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -282,7 +282,7 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			parts = append(parts, "-C", dir, base)
 		}
 		if len(parts) <= 3 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "path 为空"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "path 为空"})
 			return
 		}
 
@@ -314,30 +314,30 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 		container := c.Query("container")
 		dstPath := strings.TrimSpace(c.PostForm("path"))
 		if dstPath == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 path"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 path"})
 			return
 		}
 
 		fh, err := c.FormFile("file")
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 file"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 file"})
 			return
 		}
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
 		file, err := fh.Open()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		defer file.Close()
@@ -361,7 +361,7 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			if msg == "" {
 				msg = err.Error()
 			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": msg})
 			return
 		}
 		c.Status(http.StatusOK)
@@ -567,4 +567,3 @@ func execInPodStreamStdin(
 	})
 	return errBuf.String(), err
 }
-

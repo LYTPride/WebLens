@@ -844,7 +844,8 @@ th.wl-table-select-th input[type="checkbox"] {
   color: var(--wl-accent-sky);
 }
 
-.wl-scope-apply {
+.wl-scope-apply,
+.wl-about button {
   padding: 4px 10px;
   border: 0;
   border-radius: 5px;
@@ -1499,3 +1500,18 @@ th.wl-table-select-th input[type="checkbox"] {
 .wl-context strong { color: var(--wl-text-primary); }
 .wl-diagnostic-row { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--wl-border-subtle); }
 .wl-diagnostic-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 5px; }
+
+.wl-about {
+  background: var(--wl-bg-elevated);
+  color: var(--wl-text-heading);
+  border: 1px solid var(--wl-border-subtle);
+  border-radius: 12px;
+  padding: 20px 24px;
+  max-width: min(92vw, 480px);
+  overflow-wrap: anywhere;
+}
+.wl-about h3 { margin: 0; }
+.wl-about dl { display: grid; grid-template-columns: auto 1fr; gap: 12px 24px; font-size: 14px; }
+.wl-about dt { color: var(--wl-text-secondary); }
+.wl-about dd { margin: 0; }
+.wl-about form { text-align: right; }

@@ -33,7 +33,7 @@ func NewRouter(reg *cluster.Registry, store *auth.Store) *gin.Engine {
 	r.GET("/api/clusters", func(c *gin.Context) {
 		items, err := filterClustersForUser(c, store, reg.List())
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{
@@ -44,7 +44,7 @@ func NewRouter(reg *cluster.Registry, store *auth.Store) *gin.Engine {
 	// reload clusters from kubeconfig dir (manual refresh)
 	r.POST("/api/clusters/reload", func(c *gin.Context) {
 		if err := reg.LoadFromDir(config.KubeconfigDir()); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
+			writeAPIError(c, http.StatusInternalServerError, gin.H{
 				"error": err.Error(),
 			})
 			return
@@ -58,7 +58,7 @@ func NewRouter(reg *cluster.Registry, store *auth.Store) *gin.Engine {
 	r.GET("/api/config", func(c *gin.Context) {
 		dir, err := store.GetConfig(c.Request.Context(), "kubeconfig_dir")
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		if dir == "" {
@@ -73,38 +73,38 @@ func NewRouter(reg *cluster.Registry, store *auth.Store) *gin.Engine {
 			KubeconfigDir string `json:"kubeconfigDir"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 kubeconfigDir"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 kubeconfigDir"})
 			return
 		}
 		dir := body.KubeconfigDir
 		if dir == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请填写 kubeconfig 存放目录"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请填写 kubeconfig 存放目录"})
 			return
 		}
 		if !filepath.IsAbs(dir) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "仅支持绝对路径，请填写以 / 开头的完整路径"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "仅支持绝对路径，请填写以 / 开头的完整路径"})
 			return
 		}
 		info, err := os.Stat(dir)
 		if err != nil {
 			if os.IsNotExist(err) {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "目录不存在"})
+				writeAPIError(c, http.StatusBadRequest, gin.H{"error": "目录不存在"})
 				return
 			}
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		if !info.IsDir() {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "路径不是目录"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "路径不是目录"})
 			return
 		}
 		if err := store.SetConfig(c.Request.Context(), "kubeconfig_dir", dir); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置失败: " + err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": "保存配置失败: " + err.Error()})
 			return
 		}
 		config.SetKubeconfigDirRuntime(dir)
 		if err := reg.LoadFromDir(config.KubeconfigDir()); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{

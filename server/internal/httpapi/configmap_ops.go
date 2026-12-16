@@ -76,7 +76,7 @@ func writeConfigMapK8sError(c *gin.Context, err error) {
 	case apierrors.IsBadRequest(err), apierrors.IsInvalid(err):
 		status = http.StatusBadRequest
 	}
-	c.JSON(status, gin.H{"error": msg})
+	writeAPIError(c, status, gin.H{"error": msg})
 }
 
 func marshalConfigMapYAML(cm *corev1.ConfigMap) ([]byte, error) {
@@ -139,7 +139,7 @@ func RegisterConfigMapRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.S
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		ctx := c.Request.Context()
@@ -163,7 +163,7 @@ func RegisterConfigMapRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.S
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		cm, err := client.CoreV1().ConfigMaps(ns).Get(c.Request.Context(), name, metav1.GetOptions{})
@@ -175,7 +175,7 @@ func RegisterConfigMapRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.S
 		raw, err := marshalConfigMapYAML(cm)
 		if err != nil {
 			log.Printf("configmap yaml marshal cluster=%s namespace=%s name=%s error: %v", id, ns, name, err)
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "marshal ConfigMap YAML failed: " + err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": "marshal ConfigMap YAML failed: " + err.Error()})
 			return
 		}
 		c.Data(http.StatusOK, "text/yaml; charset=utf-8", raw)
@@ -185,17 +185,17 @@ func RegisterConfigMapRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.S
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		body, err := c.GetRawData()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		var cm corev1.ConfigMap
 		if err := yaml.Unmarshal(body, &cm); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid YAML: " + err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "invalid YAML: " + err.Error()})
 			return
 		}
 		existing, err := client.CoreV1().ConfigMaps(ns).Get(c.Request.Context(), name, metav1.GetOptions{})
@@ -221,7 +221,7 @@ func RegisterConfigMapRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.S
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		if err := client.CoreV1().ConfigMaps(ns).Delete(c.Request.Context(), name, metav1.DeleteOptions{}); err != nil {
@@ -237,17 +237,17 @@ func RegisterConfigMapRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.S
 		id := c.Param("id")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		var req configMapBatchRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		for _, item := range req.Items {
 			if item.Namespace == "" || item.Name == "" {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "namespace and name are required"})
+				writeAPIError(c, http.StatusBadRequest, gin.H{"error": "namespace and name are required"})
 				return
 			}
 		}
@@ -269,17 +269,17 @@ func RegisterConfigMapRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.S
 		id := c.Param("id")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		var req configMapBatchRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		for _, item := range req.Items {
 			if item.Namespace == "" || item.Name == "" {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "namespace and name are required"})
+				writeAPIError(c, http.StatusBadRequest, gin.H{"error": "namespace and name are required"})
 				return
 			}
 		}
@@ -297,7 +297,7 @@ func RegisterConfigMapRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.S
 			raw, err := marshalConfigMapYAML(cm)
 			if err != nil {
 				log.Printf("configmap export marshal cluster=%s namespace=%s name=%s error: %v", id, item.Namespace, item.Name, err)
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "marshal ConfigMap YAML failed: " + err.Error()})
+				writeAPIError(c, http.StatusInternalServerError, gin.H{"error": "marshal ConfigMap YAML failed: " + err.Error()})
 				return
 			}
 			if i > 0 {

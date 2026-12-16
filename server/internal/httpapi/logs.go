@@ -40,7 +40,7 @@ func registerLogRoutes(r *gin.Engine, reg *cluster.Registry) {
 
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -62,7 +62,7 @@ func registerLogRoutes(r *gin.Engine, reg *cluster.Registry) {
 
 		stream, err := req.Stream(c.Request.Context())
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		defer stream.Close()
@@ -88,7 +88,7 @@ func registerLogRoutes(r *gin.Engine, reg *cluster.Registry) {
 
 		flusher, ok := w.(http.Flusher)
 		if !ok {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "streaming not supported"})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": "streaming not supported"})
 			return
 		}
 
@@ -114,7 +114,7 @@ const maxLogSnapshotBytes = 4 << 20
 func writeLogSnapshot(c *gin.Context, stream io.Reader) {
 	data, err := io.ReadAll(io.LimitReader(stream, maxLogSnapshotBytes))
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "读取日志失败"})
+		writeAPIError(c, http.StatusBadGateway, gin.H{"error": "读取日志失败"})
 		return
 	}
 	// 上翻需要与实时日志重叠的末尾。超过上限时循环覆盖最旧的字节。
@@ -131,7 +131,7 @@ func writeLogSnapshot(c *gin.Context, stream io.Reader) {
 				break
 			}
 			if err != nil {
-				c.JSON(http.StatusBadGateway, gin.H{"error": "读取日志失败"})
+				writeAPIError(c, http.StatusBadGateway, gin.H{"error": "读取日志失败"})
 				return
 			}
 		}

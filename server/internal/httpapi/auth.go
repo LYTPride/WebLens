@@ -100,35 +100,35 @@ func registerAuthPublicRoutes(r *gin.Engine, store *auth.Store) {
 			Password string `json:"password"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不合法"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请求体不合法"})
 			return
 		}
 		user, err := store.Authenticate(c.Request.Context(), body.Username, body.Password)
 		if err != nil {
 			switch {
 			case errors.Is(err, auth.ErrUserDisabled):
-				c.JSON(http.StatusForbidden, gin.H{"error": "用户已被禁用", "code": "USER_DISABLED"})
+				writeAPIError(c, http.StatusForbidden, gin.H{"error": "用户已被禁用", "code": "USER_DISABLED"})
 			case errors.Is(err, auth.ErrInvalidCredentials):
-				c.JSON(http.StatusUnauthorized, gin.H{"error": "用户名或密码错误", "code": "INVALID_CREDENTIALS"})
+				writeAPIError(c, http.StatusUnauthorized, gin.H{"error": "用户名或密码错误", "code": "INVALID_CREDENTIALS"})
 			default:
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			}
 			return
 		}
 		token, tokenHash, err := auth.NewSessionToken()
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建会话失败"})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": "创建会话失败"})
 			return
 		}
 		expiresAt := time.Now().Add(auth.IdleTimeout)
 		if err := store.CreateSession(c.Request.Context(), user.ID, tokenHash, expiresAt); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建会话失败"})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": "创建会话失败"})
 			return
 		}
 		setSessionCookie(c, token, expiresAt)
 		env, err := buildAuthEnvelope(c, store, user, expiresAt)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, env)
@@ -140,7 +140,8 @@ func authRequired(store *auth.Store) gin.HandlerFunc {
 		cookie, err := c.Cookie(sessionCookieName)
 		if err != nil || strings.TrimSpace(cookie) == "" {
 			clearSessionCookie(c)
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "请先登录", "code": "UNAUTHENTICATED"})
+			c.Abort()
+			writeAPIError(c, http.StatusUnauthorized, gin.H{"error": "请先登录", "code": "UNAUTHENTICATED"})
 			return
 		}
 		tokenHash := auth.HashSessionToken(cookie)
@@ -148,17 +149,20 @@ func authRequired(store *auth.Store) gin.HandlerFunc {
 		if err != nil {
 			clearSessionCookie(c)
 			if errors.Is(err, auth.ErrUserDisabled) {
-				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "用户已被禁用，请联系管理员", "code": "USER_DISABLED"})
+				c.Abort()
+				writeAPIError(c, http.StatusForbidden, gin.H{"error": "用户已被禁用，请联系管理员", "code": "USER_DISABLED"})
 				return
 			}
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录", "code": "SESSION_EXPIRED"})
+			c.Abort()
+			writeAPIError(c, http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录", "code": "SESSION_EXPIRED"})
 			return
 		}
 		c.Header("X-Request-ID", uuid.NewString())
 		c.Set(authUserKey, user)
 		c.Set(authSessionKey, tokenHash)
 		if user.MustChangePassword && !isPasswordChangeAllowedPath(c.Request.URL.Path) {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "请先修改临时密码", "code": "PASSWORD_CHANGE_REQUIRED"})
+			c.Abort()
+			writeAPIError(c, http.StatusForbidden, gin.H{"error": "请先修改临时密码", "code": "PASSWORD_CHANGE_REQUIRED"})
 			return
 		}
 		if !authorizeRequest(c, store, user) {
@@ -172,7 +176,8 @@ func authRequired(store *auth.Store) gin.HandlerFunc {
 			} else if errors.Is(err, errAuditReasonInvalid) {
 				code = "AUDIT_REASON_INVALID"
 			}
-			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": code})
+			c.Abort()
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error(), "code": code})
 			return
 		}
 		stopRevocationWatch := attachSessionRevocation(c, store, tokenHash)
@@ -247,7 +252,8 @@ func authorizeRequest(c *gin.Context, store *auth.Store, user auth.User) bool {
 			return true
 		}
 		recordDeniedRequestAudit(store, c, user, "", "platformRole="+user.Role)
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "需要平台管理员权限", "code": "PLATFORM_ADMIN_REQUIRED"})
+		c.Abort()
+		writeAPIError(c, http.StatusForbidden, gin.H{"error": "需要平台管理员权限", "code": "PLATFORM_ADMIN_REQUIRED"})
 		return false
 	}
 	if path == "/api/auth/me" || path == "/api/auth/logout" || path == "/api/auth/change-password" || path == "/api/auth/renew" {
@@ -258,7 +264,8 @@ func authorizeRequest(c *gin.Context, store *auth.Store, user auth.User) bool {
 			return true
 		}
 		recordDeniedRequestAudit(store, c, user, "", "platformRole="+user.Role)
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "需要平台管理员权限", "code": "PLATFORM_ADMIN_REQUIRED"})
+		c.Abort()
+		writeAPIError(c, http.StatusForbidden, gin.H{"error": "需要平台管理员权限", "code": "PLATFORM_ADMIN_REQUIRED"})
 		return false
 	}
 	if strings.HasPrefix(path, "/api/cluster-combos") {
@@ -269,7 +276,8 @@ func authorizeRequest(c *gin.Context, store *auth.Store, user auth.User) bool {
 			return true
 		}
 		recordDeniedRequestAudit(store, c, user, "", "platformRole="+user.Role)
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "需要平台管理员权限", "code": "PLATFORM_ADMIN_REQUIRED"})
+		c.Abort()
+		writeAPIError(c, http.StatusForbidden, gin.H{"error": "需要平台管理员权限", "code": "PLATFORM_ADMIN_REQUIRED"})
 		return false
 	}
 	if path == "/api/clusters" && method == http.MethodGet {
@@ -279,18 +287,21 @@ func authorizeRequest(c *gin.Context, store *auth.Store, user auth.User) bool {
 		return true
 	}
 	if capability == "" {
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "接口未配置权限策略", "code": "PERMISSION_POLICY_REQUIRED"})
+		c.Abort()
+		writeAPIError(c, http.StatusForbidden, gin.H{"error": "接口未配置权限策略", "code": "PERMISSION_POLICY_REQUIRED"})
 		return false
 	}
 
 	clusterID, namespace, kind, batchScoped := clusterScopeFromPath(c)
 	if clusterID == "" {
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "需要授权作用域", "code": "SCOPE_REQUIRED"})
+		c.Abort()
+		writeAPIError(c, http.StatusForbidden, gin.H{"error": "需要授权作用域", "code": "SCOPE_REQUIRED"})
 		return false
 	}
 	if kind == "nodes" {
 		recordDeniedRequestAudit(store, c, user, capability, "clusterScoped=true")
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "当前平台身份不能访问集群级资源", "code": "SCOPE_FORBIDDEN"})
+		c.Abort()
+		writeAPIError(c, http.StatusForbidden, gin.H{"error": "当前平台身份不能访问集群级资源", "code": "SCOPE_FORBIDDEN"})
 		return false
 	}
 	if batchScoped {
@@ -302,31 +313,37 @@ func authorizeRequest(c *gin.Context, store *auth.Store, user auth.User) bool {
 		}
 		ok, err := store.UserHasAnyScopeForCluster(c.Request.Context(), user, clusterID)
 		if err != nil {
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			c.Abort()
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return false
 		}
 		if !ok {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "当前账号没有该集群的授权作用域", "code": "SCOPE_FORBIDDEN"})
+			c.Abort()
+			writeAPIError(c, http.StatusForbidden, gin.H{"error": "当前账号没有该集群的授权作用域", "code": "SCOPE_FORBIDDEN"})
 			return false
 		}
 		return true
 	}
 	if namespace == "" {
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "当前账号必须在已授权命名空间内操作", "code": "SCOPE_REQUIRED"})
+		c.Abort()
+		writeAPIError(c, http.StatusForbidden, gin.H{"error": "当前账号必须在已授权命名空间内操作", "code": "SCOPE_REQUIRED"})
 		return false
 	}
 	role, ok, err := store.UserAccessRoleForScope(c.Request.Context(), user, clusterID, namespace)
 	if err != nil {
-		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.Abort()
+		writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return false
 	}
 	if !ok {
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "当前账号没有该作用域权限", "code": "SCOPE_FORBIDDEN"})
+		c.Abort()
+		writeAPIError(c, http.StatusForbidden, gin.H{"error": "当前账号没有该作用域权限", "code": "SCOPE_FORBIDDEN"})
 		return false
 	}
 	if !auth.RoleAllows(role, capability) {
 		recordDeniedRequestAudit(store, c, user, capability, "accessRole="+string(role))
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+		c.Abort()
+		writeAPIError(c, http.StatusForbidden, gin.H{
 			"error":              "当前作用域角色不允许执行此操作",
 			"code":               "WEBLENS_ROLE_FORBIDDEN",
 			"requiredCapability": capability,
@@ -337,57 +354,22 @@ func authorizeRequest(c *gin.Context, store *auth.Store, user auth.User) bool {
 	return true
 }
 
-func clusterScopeFromPath(c *gin.Context) (clusterID string, namespace string, kind string, batchScoped bool) {
-	parts := strings.Split(strings.Trim(c.Request.URL.Path, "/"), "/")
-	if len(parts) < 3 || parts[0] != "api" || parts[1] != "clusters" {
-		return "", "", "", false
-	}
-	clusterID = parts[2]
-	if len(parts) < 4 {
-		return clusterID, "", "", false
-	}
-	kind = parts[3]
-	if kind == "namespaces" || kind == "reload" {
-		return clusterID, "", kind, false
-	}
-	if kind == "nodes" {
-		return clusterID, "", kind, false
-	}
-	if kind == "configmaps" && len(parts) == 5 && (parts[4] == "batch-delete" || parts[4] == "export") {
-		return clusterID, "", kind, true
-	}
-	if kind == "secrets" && (len(parts) == 4 || (len(parts) == 5 && parts[4] == "watch")) {
-		return clusterID, c.Query("namespace"), kind, false
-	}
-	// Named resources are authorized against the namespace used by the handler.
-	if len(parts) >= 6 {
-		return clusterID, parts[4], kind, false
-	}
-	if ns := c.Query("namespace"); ns != "" {
-		return clusterID, ns, kind, false
-	}
-	if len(parts) >= 5 {
-		return clusterID, parts[4], kind, false
-	}
-	return clusterID, "", kind, false
-}
-
 func registerAuthProtectedRoutes(r *gin.Engine, store *auth.Store) {
 	r.GET("/api/auth/me", func(c *gin.Context) {
 		user, ok := currentUser(c)
 		if !ok {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
+			writeAPIError(c, http.StatusUnauthorized, gin.H{"error": "请先登录"})
 			return
 		}
 		_, expiresAt, err := store.ValidateSession(c.Request.Context(), currentSessionTokenHash(c), time.Now())
 		if err != nil {
 			clearSessionCookie(c)
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录", "code": "SESSION_EXPIRED"})
+			writeAPIError(c, http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录", "code": "SESSION_EXPIRED"})
 			return
 		}
 		env, err := buildAuthEnvelope(c, store, user, expiresAt)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, env)
@@ -396,19 +378,19 @@ func registerAuthProtectedRoutes(r *gin.Engine, store *auth.Store) {
 	r.POST("/api/auth/renew", func(c *gin.Context) {
 		user, ok := currentUser(c)
 		if !ok {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
+			writeAPIError(c, http.StatusUnauthorized, gin.H{"error": "请先登录"})
 			return
 		}
 		expiresAt := time.Now().Add(auth.IdleTimeout)
 		tokenHash := currentSessionTokenHash(c)
 		if err := store.RenewSession(c.Request.Context(), tokenHash, expiresAt); err != nil {
 			clearSessionCookie(c)
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录", "code": "SESSION_EXPIRED"})
+			writeAPIError(c, http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录", "code": "SESSION_EXPIRED"})
 			return
 		}
 		env, err := buildAuthEnvelope(c, store, user, expiresAt)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		if raw, err := c.Cookie(sessionCookieName); err == nil && raw != "" {
@@ -428,7 +410,7 @@ func registerAuthProtectedRoutes(r *gin.Engine, store *auth.Store) {
 	r.POST("/api/auth/change-password", func(c *gin.Context) {
 		user, ok := currentUser(c)
 		if !ok {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
+			writeAPIError(c, http.StatusUnauthorized, gin.H{"error": "请先登录"})
 			return
 		}
 		setUserAuditTarget(c, user, "change-own-password")
@@ -437,7 +419,7 @@ func registerAuthProtectedRoutes(r *gin.Engine, store *auth.Store) {
 			NewPassword string `json:"newPassword"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不合法"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请求体不合法"})
 			return
 		}
 		if err := store.ChangePassword(c.Request.Context(), user.ID, body.OldPassword, body.NewPassword, currentSessionTokenHash(c)); err != nil {
@@ -447,18 +429,18 @@ func registerAuthProtectedRoutes(r *gin.Engine, store *auth.Store) {
 				status = http.StatusUnauthorized
 				msg = "当前密码错误"
 			}
-			c.JSON(status, gin.H{"error": msg})
+			writeAPIError(c, status, gin.H{"error": msg})
 			return
 		}
 		u, err := store.UserByID(c.Request.Context(), user.ID)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		_, expiresAt, _ := store.ValidateSession(c.Request.Context(), currentSessionTokenHash(c), time.Now())
 		env, err := buildAuthEnvelope(c, store, u.User, expiresAt)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, env)
@@ -467,7 +449,7 @@ func registerAuthProtectedRoutes(r *gin.Engine, store *auth.Store) {
 	r.GET("/api/auth/admin/users", requireAdmin(store, func(c *gin.Context) {
 		users, err := store.ListUsers(c.Request.Context())
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"items": users})
@@ -479,7 +461,7 @@ func registerAuthProtectedRoutes(r *gin.Engine, store *auth.Store) {
 			Role     string `json:"role"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不合法"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请求体不合法"})
 			return
 		}
 		if strings.TrimSpace(body.Role) == "" {
@@ -505,7 +487,7 @@ func registerAuthProtectedRoutes(r *gin.Engine, store *auth.Store) {
 			Enabled bool `json:"enabled"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不合法"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请求体不合法"})
 			return
 		}
 		actor, _ := currentUser(c)
@@ -572,7 +554,7 @@ func registerAuthProtectedRoutes(r *gin.Engine, store *auth.Store) {
 		}
 		ids, err := store.ListUserScopeIDs(c.Request.Context(), id)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"scopeIds": ids})
@@ -593,11 +575,11 @@ func registerAuthProtectedRoutes(r *gin.Engine, store *auth.Store) {
 			ScopeIDs []string `json:"scopeIds"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不合法"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请求体不合法"})
 			return
 		}
 		if err := store.SetUserScopeIDs(c.Request.Context(), id, body.ScopeIDs); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		c.Status(http.StatusNoContent)
@@ -608,7 +590,7 @@ func requireAdmin(_ *auth.Store, h gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		u, ok := currentUser(c)
 		if !ok || !auth.IsPlatformAdmin(u) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "需要平台管理员权限", "code": "PLATFORM_ADMIN_REQUIRED"})
+			writeAPIError(c, http.StatusForbidden, gin.H{"error": "需要平台管理员权限", "code": "PLATFORM_ADMIN_REQUIRED"})
 			return
 		}
 		h(c)
@@ -627,28 +609,28 @@ func setUserAuditTarget(c *gin.Context, target auth.User, operation string) {
 func writeUserManagementError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		c.JSON(http.StatusNotFound, gin.H{"error": "用户不存在", "code": "USER_NOT_FOUND"})
+		writeAPIError(c, http.StatusNotFound, gin.H{"error": "用户不存在", "code": "USER_NOT_FOUND"})
 	case errors.Is(err, auth.ErrRootUserProtected):
-		c.JSON(http.StatusForbidden, gin.H{"error": "根管理员 admin 受保护，不能执行此操作", "code": "ROOT_USER_PROTECTED"})
+		writeAPIError(c, http.StatusForbidden, gin.H{"error": "根管理员 admin 受保护，不能执行此操作", "code": "ROOT_USER_PROTECTED"})
 	case errors.Is(err, auth.ErrSelfManagement):
-		c.JSON(http.StatusForbidden, gin.H{"error": "不能通过用户管理操作当前账号", "code": "SELF_MANAGEMENT_FORBIDDEN"})
+		writeAPIError(c, http.StatusForbidden, gin.H{"error": "不能通过用户管理操作当前账号", "code": "SELF_MANAGEMENT_FORBIDDEN"})
 	case errors.Is(err, auth.ErrUserMustBeDisabled):
-		c.JSON(http.StatusConflict, gin.H{"error": "请先禁用用户", "code": "USER_MUST_BE_DISABLED"})
+		writeAPIError(c, http.StatusConflict, gin.H{"error": "请先禁用用户", "code": "USER_MUST_BE_DISABLED"})
 	case errors.Is(err, auth.ErrUsernameReserved):
-		c.JSON(http.StatusConflict, gin.H{"error": "admin 是系统保留用户名", "code": "USERNAME_RESERVED"})
+		writeAPIError(c, http.StatusConflict, gin.H{"error": "admin 是系统保留用户名", "code": "USERNAME_RESERVED"})
 	case errors.Is(err, auth.ErrInvalidUserRole):
-		c.JSON(http.StatusBadRequest, gin.H{"error": "平台身份不合法", "code": "INVALID_USER_ROLE"})
+		writeAPIError(c, http.StatusBadRequest, gin.H{"error": "平台身份不合法", "code": "INVALID_USER_ROLE"})
 	case errors.Is(err, auth.ErrForbidden):
-		c.JSON(http.StatusForbidden, gin.H{"error": "需要平台管理员权限", "code": "PLATFORM_ADMIN_REQUIRED"})
+		writeAPIError(c, http.StatusForbidden, gin.H{"error": "需要平台管理员权限", "code": "PLATFORM_ADMIN_REQUIRED"})
 	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 	}
 }
 
 func parseIDParam(c *gin.Context) (int64, bool) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "用户 ID 不合法"})
+		writeAPIError(c, http.StatusBadRequest, gin.H{"error": "用户 ID 不合法"})
 		return 0, false
 	}
 	return id, true
@@ -696,7 +678,7 @@ func namespacesForUser(c *gin.Context, store *auth.Store, user auth.User, cluste
 func requireBatchConfigMapScopes(c *gin.Context, store *auth.Store, clusterID string, items []configMapBatchItem, capability auth.Capability) bool {
 	user, ok := currentUser(c)
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
+		writeAPIError(c, http.StatusUnauthorized, gin.H{"error": "请先登录"})
 		return false
 	}
 	if user.IsRoot {
@@ -705,16 +687,16 @@ func requireBatchConfigMapScopes(c *gin.Context, store *auth.Store, clusterID st
 	for _, item := range items {
 		role, ok, err := store.UserAccessRoleForScope(c.Request.Context(), user, clusterID, item.Namespace)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return false
 		}
 		if !ok {
-			c.JSON(http.StatusForbidden, gin.H{"error": "当前账号没有该作用域权限", "code": "SCOPE_FORBIDDEN"})
+			writeAPIError(c, http.StatusForbidden, gin.H{"error": "当前账号没有该作用域权限", "code": "SCOPE_FORBIDDEN"})
 			return false
 		}
 		if !auth.RoleAllows(role, capability) {
 			recordDeniedRequestAudit(store, c, user, capability, "accessRole="+string(role))
-			c.JSON(http.StatusForbidden, gin.H{
+			writeAPIError(c, http.StatusForbidden, gin.H{
 				"error":              "当前作用域角色不允许执行此操作",
 				"code":               "WEBLENS_ROLE_FORBIDDEN",
 				"requiredCapability": capability,
