@@ -207,6 +207,7 @@ export function PVCListTable({
                 key={k}
                 label={PVC_COLUMN_LABELS[k]}
                 sort={sk != null && isPvcSortableColumnKey(sk) ? {
+                  initialDirection: sk === "status" ? "desc" : "asc",
                   direction: listSort?.key === sk ? listSort.direction : null,
                   onChange: (direction) => setListSort({ key: sk, direction }),
                 } : undefined}

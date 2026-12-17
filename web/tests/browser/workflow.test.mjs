@@ -30,6 +30,12 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
   const deployment = { metadata: { name: "worker", namespace, uid: "worker1", generation: 1 },
     spec: { replicas: 1 }, status: { replicas: 1, availableReplicas: 1, readyReplicas: 1, updatedReplicas: 1, observedGeneration: 1 } };
   await page.addInitScript(() => {
+    window.shellConnections = new Set();
+    window.WebSocket = class {
+      constructor(url) { if (new URL(url).pathname.endsWith("/exec")) window.shellConnections.add(this); }
+      close() { window.shellConnections.delete(this); }
+    };
+    window.watches = new Set();
     const fetch = window.fetch.bind(window);
     window.fetch = (input, init) => {
       if (!new URL(String(input), location.href).pathname.endsWith("/watch")) return fetch(input, init);
@@ -38,12 +44,14 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
           const path = new URL(String(input), location.href).pathname;
           window.streams ??= {};
           window.streams[path] = controller;
+          window.watches.add(controller);
+          init.signal.addEventListener("abort", () => window.watches.delete(controller));
           init.signal.addEventListener("abort", () => { if (controller.desiredSize !== 0) controller.close(); });
         },
       })));
     };
   });
-  page.on("pageerror", err => errors.push(err.message));
+  page.on("pageerror", err => errors.push(err.stack || err.message));
   const clusterName = "kubernetes-admin-" + "a1b2c3".repeat(12);
   const clusters = { items: [{ id: "local", name: clusterName, filePath: "/local" }] };
   const scope = { id: "s1", clusterId: "local", namespace, alias: "MockScope", role: "operator" };
@@ -64,11 +72,21 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
     const service = { name: "gateway", namespace, selector: { app: "shop" }, type: "ClusterIP", ports: [{ port: 80, targetPort: "8080", protocol: "TCP" }],
       endpointReadyCount: 0, endpointNotReadyCount: 1, endpointRows: [{ ip: "10.0.0.1", podName: "checkout", ready: false }] };
     if (denyServices && path.endsWith("/services")) return route.fulfill({ status: 403, json: { error: "forbidden" } });
+    const claim = { metadata: { name: "data-pvc", uid: "claim", namespace }, status: { phase: "Pending" } };
+    const pending = { metadata: { ...metadata, labels: {}, name: "checkout-other", uid: "p2" },
+      spec: { ...pod.spec, volumes: [{ name: "data", persistentVolumeClaim: { claimName: "data-pvc" } }] },
+      status: { phase: "Pending" }, healthLabel: "警告" };
     const mock = {
+      "/api/clusters/local/pods/demo/checkout-other/describe": { pod: pending, events: [
+        { metadata: {}, type: "Warning", reason: "FailedScheduling", message: "0/6 nodes are available: pod has unbound immediate PersistentVolumeClaims." }] },
+      "/api/clusters/local/persistentvolumeclaims": { items: [claim] },
+      "/api/clusters/local/persistentvolumeclaims/demo/data-pvc/describe": {
+        view: { name: "data-pvc", namespace, statusPhase: "Pending", volumeName: "data-pv" },
+        events: [{ metadata: {}, type: "Warning", reason: "VolumeMismatch", message: "requested PV is too small" }] },
       "/api/clusters/local/ingresses/demo/edge/describe": { view: { name: "edge", namespace, hostCount: 1, pathCount: 1, tls: [],
-        rules: [{ host: "shop.local", path: "/", pathType: "Prefix", serviceName: "gateway", port: "80" }] }, events: [] },
+        rules: [{ host: "shop.local", path: "/", pathType: "Prefix", serviceName: "gateway", port: "81" }] }, events: [] },
       "/api/clusters/local/ingresses": { items: [{ metadata: { name: "edge", namespace, uid: "edge-id" },
-        spec: { rules: [{ host: "shop.local", http: { paths: [{ path: "/", backend: { service: { name: "gateway", port: { number: 80 } } } }] } }] } }] },
+        spec: { rules: [{ host: "shop.local", http: { paths: [{ path: "/", backend: { service: { name: "gateway", port: { number: 81 } } } }] } }] } }] },
       "/api/clusters/local/deployments": { items: [deployment] },
       "/api/clusters/local/services": { items: [{ metadata: { name: "gateway", namespace, uid: "svc" }, spec: service }] },
       "/api/clusters/local/services/demo/gateway/describe": { view: service, events: [] },
@@ -78,17 +96,42 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       "/api/cluster-combos": { items: [scope] },
       "/api/clusters/local/namespaces": { items: [namespace] },
       "/api/clusters/local/events": { items: [event] },
-      "/api/clusters/local/pods": { items: [replaced ? { ...pod, metadata: { ...metadata, uid: "new" } } : pod, { ...pod, metadata: { ...metadata, labels: {}, name: "checkout-other", uid: "p2" } }] },
+      "/api/clusters/local/pods": { items: [replaced ? { ...pod, metadata: { ...metadata, uid: "new" } } : pod, pending] },
       "/api/clusters/local/pods/demo/checkout/describe": { pod, events: [event] },
     };
     return route.fulfill({ json: { serverTimeMs: Date.now(), ...mock[path] } });
   });
   try {
     await page.goto(server.resolvedUrls.local[0]);
+    await t.test("平台配置显示企业版构建信息，登录后未提前加载编辑器或终端", async () => {
+      await page.getByRole("button", { name: "平台配置", exact: true }).click();
+      await page.getByRole("button", { name: "关于系统" }).click();
+      const about = page.getByRole("dialog", { name: "云镜智能体 CloudScope" });
+      await about.getByText("企业版").waitFor();
+      assert.equal(await about.locator("dd").nth(1).textContent(), process.env.CLOUDSCOPE_VERSION || "开发版");
+      assert.ok(Date.parse(await about.locator("time").getAttribute("datetime")));
+      assert.match(await about.locator("code").textContent(), /^(?:[a-f0-9]{12,40}|未知)$/);
+      await about.getByRole("button", { name: "关闭" }).click();
+      await about.waitFor({ state: "hidden" });
+      const resources = await page.evaluate(() => performance.getEntriesByType("resource").map(r => r.name));
+      assert.ok(!resources.some(url => /monacoInit|PodShell|FileManagerPanel|AdminAccessModal/.test(url)));
+    });
     const trigger = page.locator(".wl-scope-trigger");
     const reload = page.waitForResponse("**/api/clusters/reload");
-    await trigger.click();
+    const start = page.getByRole("region", { name: "快速上手" });
+    await start.waitFor();
+    await page.locator(".wl-theme-toggle").click();
+    assert.ok(await start.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.locator(".wl-theme-toggle").click();
+    await start.getByRole("heading", { name: "从一个作用域开始" }).waitFor();
+    await start.getByText("查看服务日志", { exact: true }).waitFor();
+    await start.getByText("确认服务启动状态", { exact: true }).waitFor();
+    await start.getByRole("button", { name: "选择作用域 →" }).click();
     await reload;
+    await page.locator(".wl-searchable-dropdown-panel input:focus").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".wl-searchable-dropdown-panel").waitFor({ state: "hidden" });
+    await start.getByRole("button", { name: "选择作用域", exact: true }).click();
     const search = page.locator(".wl-searchable-dropdown-panel input");
     await page.locator(".wl-searchable-dropdown-panel input:focus").waitFor();
     await search.fill("unmatched");
@@ -100,6 +143,7 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
     assert.equal(await trigger.getAttribute("title"), "请选择作用域");
     await row.getByRole("button", { name: "应用", exact: true }).click();
     await row.waitFor({ state: "hidden" });
+    await start.waitFor({ state: "hidden" });
     assert.equal(await trigger.getAttribute("title"), "MockScope（" + clusterName + " · demo）");
     const role = page.locator(".wl-scope-bar").getByText("管理员");
     const brand = await page.locator(".wl-product-brand__name").boundingBox();
@@ -166,14 +210,52 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       await page.getByTitle("清除精确定位").click();
     });
     await t.test("Watch 中断后重连，空闲连接保持同步", async () => {
-      await page.evaluate(() => window.streams["/api/clusters/local/pods/watch"].close());
+      await page.evaluate(() => {
+        const stream = window.streams["/api/clusters/local/pods/watch"];
+        window.watches.delete(stream);
+        stream.close();
+      });
       await page.getByText(/正在重连/).waitFor();
       await page.getByText(/● 实时同步/).waitFor();
+    });
+    await t.test("异常优先排序、Pod 调度事件定位 PVC、返回原 Pod", async () => {
+      const health = page.locator("th[aria-sort]").filter({ hasText: "状态标签" });
+      const first = page.locator("tbody tr").first();
+      await page.getByText("checkout-other", { exact: true }).first().waitFor();
+      await health.click();
+      assert.equal(await health.getAttribute("aria-sort"), "descending");
+      assert.match(await first.innerText(), /checkout-other/);
+      await health.click();
+      assert.doesNotMatch(await first.innerText(), /checkout-other/);
+      const alert = page.locator("button.wl-list-inline-alert");
+      for (let i = 0; i < 2; i++) {
+        await page.locator(".wl-theme-toggle").click();
+        assert.equal(await alert.evaluate(el => getComputedStyle(el).textDecorationLine), "underline");
+        await alert.click();
+        assert.match(await first.innerText(), /checkout-other/);
+      }
+      await first.getByText("checkout-other", { exact: true }).click();
+      const timeline = page.getByRole("heading", { name: "事件与容器时间线" });
+      await timeline.waitFor();
+      assert.ok(await timeline.evaluate(el => el.parentElement === el.parentElement.parentElement.firstElementChild));
+      const recommendation = page.locator(".wl-diagnostic-actions").getByText("data-pvc", { exact: true });
+      await recommendation.click();
+      await page.locator("tbody").getByText("data-pvc", { exact: true }).click();
+      await page.getByText("requested PV is too small").waitFor();
+      await page.locator(".wl-diagnostic-actions").getByText("checkout-other", { exact: true }).waitFor();
+      assert.ok(await page.getByRole("heading", { name: "Events", exact: true }).evaluate(el =>
+        el.parentElement === el.parentElement.parentElement.firstElementChild));
+      await page.getByRole("button", { name: "关闭", exact: true }).last().click();
+      await page.getByText("← Pods", { exact: true }).click();
+      await timeline.waitFor();
+      await page.getByRole("button", { name: "关闭", exact: true }).last().click();
+      await page.getByText("恢复默认排序", { exact: true }).click();
     });
     await t.test("Ingress 关联 Service，再到未就绪端点", async () => {
       await page.getByText("Ingresses", { exact: true }).first().click();
       await page.getByText("edge", { exact: true }).first().click();
-      await page.getByTitle("打开 Services 列表并过滤此名称").first().click();
+      await page.getByTitle("打开 Services 列表并过滤此名称").first().waitFor();
+      await page.locator(".wl-diagnostic-actions").getByText("gateway", { exact: true }).click();
       await page.getByText("gateway", { exact: true }).first().click();
       await page.getByText(/当前无就绪端点/).waitFor();
       await page.locator(".wl-context").getByText("checkout", { exact: true }).first().click();
@@ -254,6 +336,63 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       await page.getByText("Pods", { exact: true }).first().click();
       await page.getByText("checkout", { exact: true }).first().waitFor();
     });
+    await t.test("列表加载期间的 Watch 增量不会被迟到的快照覆盖", async () => {
+      let release;
+      const gate = new Promise(resolve => { release = resolve; });
+      await page.route("**/api/clusters/local/events?*", async route => {
+        await gate;
+        await route.fulfill({ json: { items: [event], serverTimeMs: Date.now() } });
+      });
+      const requested = page.waitForRequest("**/api/clusters/local/events?*");
+      await page.locator("#resource-sidebar").getByText("Events", { exact: true }).click();
+      await requested;
+      try {
+        await page.evaluate(object => {
+          const stream = window.streams["/api/clusters/local/events/watch"];
+          stream.enqueue(new TextEncoder().encode(JSON.stringify({ type: "ADDED", object }) + "\n"));
+        }, { ...event, metadata: { ...event.metadata, uid: "e2", name: "new-event" }, message: "event-during-list" });
+        await page.getByText("event-during-list", { exact: true }).first().waitFor();
+      } finally {
+        release();
+      }
+      await page.getByText("retrying", { exact: true }).first().waitFor();
+      assert.equal(await page.getByText("event-during-list", { exact: true }).count(), 1);
+      await page.unroute("**/api/clusters/local/events?*");
+      await page.locator("#resource-sidebar").getByText("Pods", { exact: true }).click();
+      await page.getByText("checkout", { exact: true }).first().waitFor();
+    });
+    await t.test("反复切页和后台恢复时释放旧订阅", async () => {
+      const sidebar = page.locator("#resource-sidebar");
+      for (let i = 0; i < 3; i++) {
+        await sidebar.getByText("Events", { exact: true }).click();
+        await page.getByText("retrying", { exact: true }).first().waitFor();
+        await sidebar.getByText("Pods", { exact: true }).click();
+        await page.getByText("checkout", { exact: true }).first().waitFor();
+      }
+      const visibility = state => page.evaluate(value => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, value });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, state);
+      await visibility("hidden");
+      await page.waitForFunction(() => window.watches.size === 0);
+      await visibility("visible");
+      await page.waitForFunction(() => window.watches.size === 1);
+      await page.getByText(/● 实时同步/).waitFor();
+    });
+    await t.test("并行 Shell 切换后关闭全部释放连接", async () => {
+      await page.getByTitle("关闭全部", { exact: true }).click();
+      for (let i = 0; i < 2; i++) {
+        await page.getByTitle("操作", { exact: true }).nth(i).click();
+        await page.locator(".wl-menu-item").filter({ hasText: "Shell" }).click();
+        await page.getByRole("button", { name: "api", exact: true }).click();
+        await page.waitForFunction(n => window.shellConnections.size === n, i + 1);
+      }
+      await page.getByTitle("最小化", { exact: true }).click();
+      assert.equal(await page.evaluate(() => window.shellConnections.size), 2);
+      await page.getByTitle("展开", { exact: true }).click();
+      await page.getByTitle("关闭全部", { exact: true }).click();
+      await page.waitForFunction(() => window.shellConnections.size === 0);
+    });
     await t.test("YAML 差异预览取消后保留草稿", async () => {
       await page.getByTitle("操作", { exact: true }).first().click();
       await page.getByText(/Edit$/).first().click();
@@ -270,6 +409,15 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       await page.getByTitle("关闭全部", { exact: true }).click();
       await page.getByRole("dialog").getByText("保留修改").click();
       assert.ok(await save.isEnabled());
+      await page.getByTitle("关闭全部", { exact: true }).click();
+      await page.getByRole("button", { name: "放弃修改" }).click();
+      for (let i = 0; i < 3; i++) {
+        await page.getByTitle("操作", { exact: true }).first().click();
+        await page.getByText(/Edit$/).first().click();
+        await page.locator(".monaco-editor .view-lines").first().waitFor();
+        await page.getByTitle("关闭全部", { exact: true }).click();
+        await page.locator(".monaco-editor").first().waitFor({ state: "detached" });
+      }
     });
     assert.deepEqual(errors, []);
   } catch (err) {
@@ -286,6 +434,28 @@ test("登录、跨集群同名日志标签与作用域撤销", async t => {
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(9000);
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    window.logStreams = new Set();
+    window.fetch = (url, init) => {
+      const path = new URL(String(url), location.href).pathname;
+      if (!path.endsWith("/logs")) return fetch(url, init);
+      const label = "logs-" + path.split("/")[3];
+      return Promise.resolve(new Response(new ReadableStream({
+        start(controller) {
+          const encoder = new TextEncoder();
+          controller.enqueue(encoder.encode(label + "\n"));
+          window.logStreams.add(controller);
+          const timer = setInterval(() => controller.enqueue(encoder.encode(label + " " + "x".repeat(320) + "\n")), 1000);
+          init.signal.addEventListener("abort", () => {
+            clearInterval(timer);
+            controller.close();
+            window.logStreams.delete(controller);
+          });
+        },
+      })));
+    };
+  });
   const scopes = ["alpha", "beta"].map(id => ({ id, clusterId: id, namespace, alias: id, accessRole: "viewer" }));
   const clusters = scopes.map(({ id }) => ({ id, name: id, filePath: "/" + id }));
   let signedIn = false;
@@ -296,7 +466,6 @@ test("登录、跨集群同名日志标签与作用域撤销", async t => {
     if (path.startsWith("/api/auth/")) return route.fulfill({ json: { user: { id: 2, username: "tester", role: "user" }, scopes } });
     if (path.endsWith("/watch")) return route.fulfill({ body: "" });
     if (path.endsWith("/describe")) return route.fulfill({ json: { pod, events: [] } });
-    if (path.endsWith("/logs")) return route.fulfill({ body: "logs-" + path.split("/")[3] });
     const items = path === "/api/clusters" ? clusters : path.endsWith("/cluster-combos") ? scopes
       : path.endsWith("/pods") ? [pod] : path.endsWith("/namespaces") ? [namespace] : [];
     await route.fulfill({ json: { items, serverTimeMs: Date.now() } });
@@ -322,7 +491,8 @@ test("登录、跨集群同名日志标签与作用域撤销", async t => {
     await page.getByText("Pods", { exact: true }).first().click();
     await page.getByText("checkout", { exact: true }).first().click();
     await page.getByText("当前日志", { exact: true }).first().click();
-    await page.getByText("logs-" + id).waitFor();
+    await page.getByText("logs-" + id).first().waitFor();
+    assert.equal(await page.evaluate(() => window.logStreams.size), 1);
   }
   const tabs = page.locator(".wl-bottom-panel-tab");
   assert.equal(await tabs.count(), 2);
@@ -330,4 +500,19 @@ test("登录、跨集群同名日志标签与作用域撤销", async t => {
   await tabs.filter({ hasText: "alpha / demo" }).waitFor({ state: "detached" });
   assert.equal(await tabs.count(), 1);
   assert.match(await tabs.first().innerText(), /beta/);
+  const minutes = process.env.LOG_SOAK === "1" ? 30 : 0;
+  for (let minute = 0; minute <= minutes; minute++) {
+    if (minute) await page.waitForTimeout(60_000);
+    await page.mouse.move(100 + minute, 20);
+    const sample = await page.evaluate(() => ({
+      connections: window.logStreams.size,
+      heapMiB: Math.round(performance.memory.usedJSHeapSize / 1048576),
+      chars: Array.from(document.querySelectorAll("pre")).find(el => el.textContent.includes("logs-beta"))?.textContent.length,
+    }));
+    if (minutes) console.log("日志长稳", minute, sample);
+    assert.equal(sample.connections, 1);
+    assert.ok(sample.chars > 0 && sample.chars <= 512 * 1024);
+  }
+  await page.getByTitle("关闭全部", { exact: true }).click();
+  await page.waitForFunction(() => window.logStreams.size === 0);
 });

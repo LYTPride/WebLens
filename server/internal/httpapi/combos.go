@@ -19,12 +19,12 @@ func registerClusterComboRoutes(r *gin.Engine, reg *cluster.Registry, store *aut
 	r.GET("/api/cluster-combos", func(c *gin.Context) {
 		user, ok := currentUser(c)
 		if !ok {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
+			writeAPIError(c, http.StatusUnauthorized, gin.H{"error": "请先登录"})
 			return
 		}
 		items, err := store.ListCombosForUser(c.Request.Context(), user)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"items": items})
@@ -38,22 +38,22 @@ func registerClusterComboRoutes(r *gin.Engine, reg *cluster.Registry, store *aut
 			Alias     string `json:"alias"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不合法"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请求体不合法"})
 			return
 		}
 		body.ClusterID = strings.TrimSpace(body.ClusterID)
 		body.Namespace = strings.TrimSpace(body.Namespace)
 		if body.ClusterID == "" || body.Namespace == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "clusterId 与 namespace 均不能为空"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "clusterId 与 namespace 均不能为空"})
 			return
 		}
 		if _, ok := reg.Cluster(body.ClusterID); !ok {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "clusterId 无效，请先确认集群已加载"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "clusterId 无效，请先确认集群已加载"})
 			return
 		}
 		items, err := store.UpsertCombo(c.Request.Context(), body.ClusterID, body.Namespace, body.Alias)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"items": items})
@@ -65,19 +65,19 @@ func registerClusterComboRoutes(r *gin.Engine, reg *cluster.Registry, store *aut
 			Alias string `json:"alias"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不合法"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请求体不合法"})
 			return
 		}
 		items, err := store.UpdateComboAlias(c.Request.Context(), id, body.Alias)
 		if err != nil {
 			if errors.Is(err, auth.ErrForbidden) {
-				c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+				writeAPIError(c, http.StatusForbidden, gin.H{"error": err.Error()})
 				return
 			}
 			if status := errorStatus(err); status == http.StatusNotFound {
-				c.JSON(status, gin.H{"error": "作用域不存在"})
+				writeAPIError(c, status, gin.H{"error": "作用域不存在"})
 			} else {
-				c.JSON(status, gin.H{"error": err.Error()})
+				writeAPIError(c, status, gin.H{"error": err.Error()})
 			}
 			return
 		}
@@ -89,9 +89,9 @@ func registerClusterComboRoutes(r *gin.Engine, reg *cluster.Registry, store *aut
 		items, err := store.DeleteCombo(c.Request.Context(), id)
 		if err != nil {
 			if status := errorStatus(err); status == http.StatusNotFound {
-				c.JSON(status, gin.H{"error": "作用域不存在"})
+				writeAPIError(c, status, gin.H{"error": "作用域不存在"})
 			} else {
-				c.JSON(status, gin.H{"error": err.Error()})
+				writeAPIError(c, status, gin.H{"error": err.Error()})
 			}
 			return
 		}
@@ -104,15 +104,15 @@ func registerClusterComboRoutes(r *gin.Engine, reg *cluster.Registry, store *aut
 		combo, err := store.ComboByID(c.Request.Context(), id)
 		if err != nil {
 			if status := errorStatus(err); status == http.StatusNotFound {
-				c.JSON(status, gin.H{"error": "作用域不存在"})
+				writeAPIError(c, status, gin.H{"error": "作用域不存在"})
 			} else {
-				c.JSON(status, gin.H{"error": err.Error()})
+				writeAPIError(c, status, gin.H{"error": err.Error()})
 			}
 			return
 		}
 		client, ok := reg.Client(combo.ClusterID)
 		if !ok {
-			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "集群尚未加载或已失效"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"ok": false, "error": "集群尚未加载或已失效"})
 			return
 		}
 		ctx, cancel := contextWithTimeout(c, 5*time.Second)

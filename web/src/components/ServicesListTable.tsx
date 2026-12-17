@@ -22,7 +22,7 @@ import {
   type ResourceListSortState,
   type ServiceSortKey,
 } from "../utils/resourceListSort";
-import { buildServiceListDiagnostics, formatEndpointColumnSummary } from "../utils/serviceTroubleshoot";
+import { type ServiceListDiagnostics, formatEndpointColumnSummary } from "../utils/serviceTroubleshoot";
 import {
   deriveServiceEndpointExpandRows,
   deriveServicePortExpandRows,
@@ -120,6 +120,7 @@ export type ServicesListTableProps = {
   totalWidth: number;
   expandedKeys: Set<string>;
   setExpandedKeys: React.Dispatch<React.SetStateAction<Set<string>>>;
+  diagnosticsByKey: Map<string, ServiceListDiagnostics>;
   endpointsByKey: Map<string, ServiceListRow>;
   pods: Pod[];
   listAgeNow: number;
@@ -151,6 +152,7 @@ export function ServicesListTable({
   expandedKeys,
   setExpandedKeys,
   endpointsByKey,
+  diagnosticsByKey,
   pods,
   listAgeNow,
   effectiveClusterId,
@@ -213,6 +215,7 @@ export function ServicesListTable({
                 key={k}
                 label={SERVICE_COLUMN_LABELS[k]}
                 sort={sk != null && isServiceSortableColumnKey(sk) ? {
+                  initialDirection: sk === "health" ? "desc" : "asc",
                   direction: listSort?.key === sk ? listSort.direction : null,
                   onChange: (direction) => setListSort({ key: sk, direction }),
                 } : undefined}
@@ -246,9 +249,9 @@ export function ServicesListTable({
           const isMenuOpen = menuOpenKey === menuKey;
           const rowBusy = rowBusyKey === menuKey;
           const ep = endpointsByKey.get(menuKey);
-          const diag = buildServiceListDiagnostics(svc, ep, pods);
-          const portRows = deriveServicePortExpandRows(svc);
-          const epRows = deriveServiceEndpointExpandRows(ep, pods);
+          const diag = diagnosticsByKey.get(menuKey)!;
+          const portRows = expanded ? deriveServicePortExpandRows(svc) : [];
+          const epRows = expanded ? deriveServiceEndpointExpandRows(ep, pods) : [];
           const baseCell: React.CSSProperties = {
             ...tdStyle,
             overflow: "hidden",

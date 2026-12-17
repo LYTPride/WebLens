@@ -186,6 +186,7 @@ export function NodesListTable({
                 key={k}
                 label={NODE_COLUMN_LABELS[k]}
                 sort={sk != null && isNodeSortableColumnKey(sk) ? {
+                  initialDirection: sk === "status" ? "desc" : "asc",
                   direction: listSort?.key === sk ? listSort.direction : null,
                   onChange: (direction) => setListSort({ key: sk, direction }),
                 } : undefined}

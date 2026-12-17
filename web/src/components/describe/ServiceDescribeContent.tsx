@@ -127,6 +127,7 @@ export function ServiceDescribeContent({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <DescribeEventsSection events={Array.isArray(events) ? events.filter(Boolean) : []} />
       <section className="wl-context">
         <strong>{view.name} → {diagnosis}</strong>
         {!view.endpointIssue && view.type !== "ExternalName" && <div>Endpoints · {view.endpointReadyCount} / {total} 就绪</div>}
@@ -359,8 +360,6 @@ export function ServiceDescribeContent({
           </ul>
         )}
       </section>
-
-      <DescribeEventsSection events={Array.isArray(events) ? events.filter(Boolean) : []} />
     </div>
   );
 }

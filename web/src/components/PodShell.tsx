@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTheme } from "../theme/ThemeContext";
-import { Terminal, type ITheme } from "xterm";
+import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import "xterm/css/xterm.css";
+import "@xterm/xterm/css/xterm.css";
 
 interface PodShellProps {
   wsUrl: string;
@@ -157,6 +157,7 @@ export const PodShell: React.FC<PodShellProps> = ({ wsUrl, podName, namespace, o
 
     return () => {
       manualCloseRef.current = true;
+      ws.onmessage = ws.onopen = ws.onclose = ws.onerror = null;
       try {
         ws.close();
       } catch {

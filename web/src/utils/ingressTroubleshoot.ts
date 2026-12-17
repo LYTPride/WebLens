@@ -88,6 +88,29 @@ export function podsMatchingSelector(pods: Pod[], ns: string, selector: Record<s
   });
 }
 
+/** 每次 Pod 快照只建一次索引。取最小候选集，再核对完整选择器。 */
+export function indexPodSelectors(pods: Pod[]) {
+  const byLabel = new Map<string, Pod[]>();
+  for (const pod of pods) {
+    const ns = pod.metadata.namespace ?? "";
+    for (const [key, value] of Object.entries(pod.metadata.labels ?? {})) {
+      const id = ns + "/" + key + "=" + value;
+      const rows = byLabel.get(id);
+      if (rows) rows.push(pod);
+      else byLabel.set(id, [pod]);
+    }
+  }
+  return (ns: string, selector?: Record<string, string>): Pod[] => {
+    let candidates: Pod[] | undefined;
+    for (const [key, value] of Object.entries(selector ?? {})) {
+      const rows = byLabel.get(ns + "/" + key + "=" + value);
+      if (!rows) return [];
+      if (!candidates || rows.length < candidates.length) candidates = rows;
+    }
+    return candidates ? podsMatchingSelector(candidates, ns, selector) : [];
+  };
+}
+
 function podWorstHealthRank(pods: Pod[]): number {
   let m = 0;
   const r: Record<string, number> = { 健康: 0, 关注: 1, 警告: 2, 严重: 3 };
@@ -201,7 +224,7 @@ function diagnoseOnePath(
   ns: string,
   pb: PathBackend,
   services: Map<string, unknown>,
-  pods: Pod[],
+  matchPods: ReturnType<typeof indexPodSelectors>,
   issues: IngressDataIssues,
 ): IngressRuleDiagRow {
   const base = {
@@ -274,7 +297,7 @@ function diagnoseOnePath(
   if (issues.pods) {
     return { ...base, status: "待确认", detail: `Pods ${issues.pods}`, severityRank: 0 };
   }
-  const matched = podsMatchingSelector(pods, ns, sel);
+  const matched = matchPods(ns, sel);
   if (matched.length === 0) {
     return {
       ...base,
@@ -364,18 +387,31 @@ export function buildIngressTroubleshoot(
   pods: Pod[],
   issues: IngressDataIssues = {},
 ): IngressTroubleshootResult {
-  const ns = row.metadata?.namespace ?? "";
+  return diagnoseIngress(row, indexIngressServices(services, row.metadata?.namespace ?? ""), indexPodSelectors(pods), issues);
+}
+
+export function indexIngressServices(services: unknown[], fallbackNamespace = "") {
   const svcMap = new Map<string, unknown>();
   for (const s of services) {
     if (!s || typeof s !== "object") continue;
     const m = (s as { metadata?: { name?: string; namespace?: string } }).metadata;
     const n = m?.name;
-    const nss = m?.namespace ?? ns;
+    const nss = m?.namespace ?? fallbackNamespace;
     if (n) svcMap.set(serviceKey(nss, n), s);
   }
 
+  return svcMap;
+}
+
+export function diagnoseIngress(
+  row: IngressRow,
+  svcMap: Map<string, unknown>,
+  matchPods: ReturnType<typeof indexPodSelectors>,
+  issues: IngressDataIssues,
+): IngressTroubleshootResult {
+  const ns = row.metadata?.namespace ?? "";
   const paths = collectPathBackends(row);
-  const ruleRows = paths.map((pb) => diagnoseOnePath(ns, pb, svcMap, pods, issues));
+  const ruleRows = paths.map((pb) => diagnoseOnePath(ns, pb, svcMap, matchPods, issues));
 
   if (ruleRows.length === 0) {
     const emptyRow: IngressRuleDiagRow = {

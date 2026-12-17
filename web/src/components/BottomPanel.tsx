@@ -1,14 +1,17 @@
+import { useWorkspaceGuard } from "../hooks/useWorkspaceGuard";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { WlPortal } from "./portal/WlPortal";
-import { PodShell } from "./PodShell";
-import { LogsTab } from "./LogsTab";
-import { PodYamlEditTab } from "./PodYamlEditTab";
 import { podExecWsUrl, type ConfigMap } from "../api";
-import { FileManagerPanel } from "./FileManagerPanel";
-import { ConfigMapEditorTab } from "./ConfigMapEditorTab";
-import { SecretKeyEditor, SecretYamlPreview } from "./SecretWorkspaceTab";
 import type { ConfigMapReferenceSummary } from "../utils/configMapTable";
+
+const PodShell = React.lazy(() => import("./PodShell").then(m => ({ default: m.PodShell })));
+const FileManagerPanel = React.lazy(() => import("./FileManagerPanel").then(m => ({ default: m.FileManagerPanel })));
+const PodYamlEditTab = React.lazy(() => import("./PodYamlEditTab").then(m => ({ default: m.PodYamlEditTab })));
+const ConfigMapEditorTab = React.lazy(() => import("./ConfigMapEditorTab").then(m => ({ default: m.ConfigMapEditorTab })));
+const SecretKeyEditor = React.lazy(() => import("./SecretWorkspaceTab").then(m => ({ default: m.SecretKeyEditor })));
+const SecretYamlPreview = React.lazy(() => import("./SecretWorkspaceTab").then(m => ({ default: m.SecretYamlPreview })));
+const LogsTab = React.lazy(() => import("./LogsTab").then(m => ({ default: m.LogsTab })));
 
 export interface PanelTab {
   id: string;
@@ -198,32 +201,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
     activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTabId]);
 
-  const [dirtyIds, setDirtyIds] = useState(() => new Set<string>());
-  const [discard, setDiscard] = useState<{ ids: string[]; proceed: () => void } | null>(null);
-  const markDirty = useCallback((id: string, dirty: boolean) => {
-    setDirtyIds((prev) => {
-      if (prev.has(id) === dirty) return prev;
-      const next = new Set(prev);
-      if (dirty) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  }, []);
-  const requestDiscard = (id: string | null, proceed: () => void) => {
-    const ids = id === null ? [...dirtyIds] : dirtyIds.has(id) ? [id] : [];
-    if (ids.length) setDiscard({ ids, proceed });
-    else proceed();
-  };
-  useEffect(() => {
-    if (discard?.ids.some((id) => !dirtyIds.has(id))) setDiscard(null);
-    if (!dirtyIds.size) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = true;
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirtyIds, discard]);
+  const { dirtyIds, markDirty, discard, setDiscard, requestDiscard } = useWorkspaceGuard();
 
   if (tabs.length === 0) return null;
 
@@ -417,233 +395,235 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
                 backgroundColor: tab.type === "shell" ? "var(--wl-terminal-bg)" : undefined,
               }}
             >
-              {tab.type === "shell" ? (
-                <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
-                  <div style={{ flex: 1, minWidth: 0, display: "flex" }}>
-                    <PodShell
-                      wsUrl={podExecWsUrl(tab.clusterId, tab.namespace, tab.pod, tab.container)}
-                      podName={tab.pod}
-                      namespace={tab.namespace}
-                      onClose={() => onCloseTab(tab.id)}
-                      inline
-                    />
-                  </div>
-
-                  {/* 右侧文件面板：新建 Shell 标签默认展开（state 尚未写入首帧同效）；用户操作后按记忆恢复 */}
-                  {(shellFilePanelByTab[tab.id]?.isExpanded ?? true) ? (
-                    <>
-                      {/* 分隔拖拽条 */}
-                      <div
-                        role="presentation"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          fileDragTabId.current = tab.id;
-                          fileDragStartX.current = e.clientX;
-                          fileDragStartW.current = fileWidthByTab[tab.id] ?? 520;
-                          setFileDragging(true);
-                        }}
-                        title="拖拽调整 Shell / 文件窗口宽度"
-                        style={{
-                          width: 6,
-                          cursor: "col-resize",
-                          background: fileDragging ? "var(--wl-bg-control)" : "transparent",
-                          borderLeft: "1px solid var(--wl-border-subtle)",
-                          borderRight: "1px solid var(--wl-border-subtle)",
-                        }}
+              <React.Suspense fallback="正在加载工作区…">
+                {tab.type === "shell" ? (
+                  <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
+                    <div style={{ flex: 1, minWidth: 0, display: "flex" }}>
+                      <PodShell
+                        wsUrl={podExecWsUrl(tab.clusterId, tab.namespace, tab.pod, tab.container)}
+                        podName={tab.pod}
+                        namespace={tab.namespace}
+                        onClose={() => onCloseTab(tab.id)}
+                        inline
                       />
-                      <div
-                        style={{
-                          width: fileWidthByTab[tab.id] ?? 520,
-                          minWidth: 300,
-                          maxWidth: 780,
-                          display: "flex",
-                          flexDirection: "column",
-                          backgroundColor: "var(--wl-bg-table)",
-                          borderLeft: "1px solid var(--wl-border-sidebar)",
-                        }}
-                      >
+                    </div>
+
+                    {/* 右侧文件面板：新建 Shell 标签默认展开（state 尚未写入首帧同效）；用户操作后按记忆恢复 */}
+                    {(shellFilePanelByTab[tab.id]?.isExpanded ?? true) ? (
+                      <>
+                        {/* 分隔拖拽条 */}
                         <div
-                          className={
-                            filePanelIntroVisualByTab[tab.id] ? "wl-file-panel-header-intro" : undefined
-                          }
-                          onAnimationEnd={(e) => {
-                            if (e.animationName !== "wl-file-panel-header-intro") return;
-                            setFilePanelIntroVisualByTab((prev) => {
-                              if (!prev[tab.id]) return prev;
-                              const n = { ...prev };
-                              delete n[tab.id];
-                              return n;
-                            });
+                          role="presentation"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            fileDragTabId.current = tab.id;
+                            fileDragStartX.current = e.clientX;
+                            fileDragStartW.current = fileWidthByTab[tab.id] ?? 520;
+                            setFileDragging(true);
                           }}
+                          title="拖拽调整 Shell / 文件窗口宽度"
                           style={{
-                            padding: "10px 12px",
-                            borderBottom: "1px solid var(--wl-border-sidebar)",
+                            width: 6,
+                            cursor: "col-resize",
+                            background: fileDragging ? "var(--wl-bg-control)" : "transparent",
+                            borderLeft: "1px solid var(--wl-border-subtle)",
+                            borderRight: "1px solid var(--wl-border-subtle)",
+                          }}
+                        />
+                        <div
+                          style={{
+                            width: fileWidthByTab[tab.id] ?? 520,
+                            minWidth: 300,
+                            maxWidth: 780,
                             display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
+                            flexDirection: "column",
                             backgroundColor: "var(--wl-bg-table)",
-                            flexShrink: 0,
+                            borderLeft: "1px solid var(--wl-border-sidebar)",
                           }}
                         >
                           <div
-                            style={{
-                              display: "flex",
-                              flexDirection: "column",
-                              gap: 2,
-                              minWidth: 0,
-                            }}
-                          >
-                            <div style={{ fontSize: 13, fontWeight: 600, color: "var(--wl-text-heading)" }}>文件管理</div>
-                            {filePanelIntroVisualByTab[tab.id] && (
-                              <span style={{ fontSize: 11, color: "var(--wl-text-muted)", fontWeight: 400 }}>
-                                支持上传 / 下载与目录操作
-                              </span>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setShellFilePanelByTab((prev) => {
-                                const cur = prev[tab.id] ?? {
-                                  isExpanded: true,
-                                  hasUserInteracted: false,
-                                  hasShownHint: false,
-                                };
-                                return {
-                                  ...prev,
-                                  [tab.id]: {
-                                    ...cur,
-                                    isExpanded: false,
-                                    hasUserInteracted: true,
-                                  },
-                                };
-                              })
+                            className={
+                              filePanelIntroVisualByTab[tab.id] ? "wl-file-panel-header-intro" : undefined
                             }
-                            title="收起文件窗口"
+                            onAnimationEnd={(e) => {
+                              if (e.animationName !== "wl-file-panel-header-intro") return;
+                              setFilePanelIntroVisualByTab((prev) => {
+                                if (!prev[tab.id]) return prev;
+                                const n = { ...prev };
+                                delete n[tab.id];
+                                return n;
+                              });
+                            }}
                             style={{
-                              padding: "2px 6px",
-                              borderRadius: 6,
-                              border: "1px solid var(--wl-border-strong)",
-                              backgroundColor: "var(--wl-bg-control)",
-                              color: "var(--wl-text-heading)",
-                              cursor: "pointer",
-                              fontSize: 12,
+                              padding: "10px 12px",
+                              borderBottom: "1px solid var(--wl-border-sidebar)",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              backgroundColor: "var(--wl-bg-table)",
+                              flexShrink: 0,
                             }}
                           >
-                            ▶
-                          </button>
+                            <div
+                              style={{
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: 2,
+                                minWidth: 0,
+                              }}
+                            >
+                              <div style={{ fontSize: 13, fontWeight: 600, color: "var(--wl-text-heading)" }}>文件管理</div>
+                              {filePanelIntroVisualByTab[tab.id] && (
+                                <span style={{ fontSize: 11, color: "var(--wl-text-muted)", fontWeight: 400 }}>
+                                  支持上传 / 下载与目录操作
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShellFilePanelByTab((prev) => {
+                                  const cur = prev[tab.id] ?? {
+                                    isExpanded: true,
+                                    hasUserInteracted: false,
+                                    hasShownHint: false,
+                                  };
+                                  return {
+                                    ...prev,
+                                    [tab.id]: {
+                                      ...cur,
+                                      isExpanded: false,
+                                      hasUserInteracted: true,
+                                    },
+                                  };
+                                })
+                              }
+                              title="收起文件窗口"
+                              style={{
+                                padding: "2px 6px",
+                                borderRadius: 6,
+                                border: "1px solid var(--wl-border-strong)",
+                                backgroundColor: "var(--wl-bg-control)",
+                                color: "var(--wl-text-heading)",
+                                cursor: "pointer",
+                                fontSize: 12,
+                              }}
+                            >
+                              ▶
+                            </button>
+                          </div>
+                          <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+                            <FileManagerPanel
+                              clusterId={tab.clusterId}
+                              namespace={tab.namespace}
+                              pod={tab.pod}
+                              container={tab.container}
+                              path={filePathByTab[tab.id] ?? "/"}
+                              onPathChange={(p) => setFilePathByTab((prev) => ({ ...prev, [tab.id]: p }))}
+                            />
+                          </div>
                         </div>
-                        <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-                          <FileManagerPanel
-                            clusterId={tab.clusterId}
-                            namespace={tab.namespace}
-                            pod={tab.pod}
-                            container={tab.container}
-                            path={filePathByTab[tab.id] ?? "/"}
-                            onPathChange={(p) => setFilePathByTab((prev) => ({ ...prev, [tab.id]: p }))}
-                          />
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <div
-                      style={{
-                        width: 24,
-                        minWidth: 24,
-                        borderLeft: "1px solid var(--wl-border-sidebar)",
-                        backgroundColor: "var(--wl-bg-table)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setShellFilePanelByTab((prev) => {
-                            const cur = prev[tab.id] ?? {
-                              isExpanded: false,
-                              hasUserInteracted: false,
-                              hasShownHint: false,
-                            };
-                            return {
-                              ...prev,
-                              [tab.id]: {
-                                ...cur,
-                                isExpanded: true,
-                                hasUserInteracted: true,
-                              },
-                            };
-                          })
-                        }
-                        title="展开文件窗口"
+                      </>
+                    ) : (
+                      <div
                         style={{
-                          width: 20,
-                          height: 48,
-                          borderRadius: 10,
-                          border: "1px solid var(--wl-border-strong)",
-                          backgroundColor: "var(--wl-bg-control)",
-                          color: "var(--wl-text-heading)",
-                          cursor: "pointer",
-                          fontSize: 12,
+                          width: 24,
+                          minWidth: 24,
+                          borderLeft: "1px solid var(--wl-border-sidebar)",
+                          backgroundColor: "var(--wl-bg-table)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
                         }}
                       >
-                        ◀
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ) : tab.type === "logs" ? (
-                <LogsTab
-                  clusterId={tab.clusterId}
-                  namespace={tab.namespace}
-                  podName={tab.pod}
-                  container={tab.container}
-                  containers={tab.containers}
-                  source={tab.logSource}
-                  onClose={() => onCloseTab(tab.id)}
-                  isActive={activeTabId === tab.id}
-                />
-              ) : tab.type === "edit" ? (
-                <PodYamlEditTab
-                  key={tab.readOnly ? "view" : "edit"}
-                  guard={{ id: tab.id, markDirty, requestDiscard }}
-                  clusterId={tab.clusterId}
-                  namespace={tab.namespace}
-                  podName={tab.pod}
-                  yamlKind={tab.yamlKind ?? "pod"}
-                  onClose={() => onCloseTab(tab.id)}
-                  onSaved={(result) => onEditSaved?.(tab, result)}
-                  isActive={activeTabId === tab.id}
-                  readOnly={tab.readOnly}
-                />
-              ) : tab.type === "secret-yaml" ? (
-                <SecretYamlPreview clusterId={tab.clusterId} namespace={tab.namespace} name={tab.pod} />
-              ) : tab.type === "secret-editor" && tab.secretUid ? (
-                <SecretKeyEditor
-                  guard={{ id: tab.id, markDirty, requestDiscard }}
-                  clusterId={tab.clusterId}
-                  namespace={tab.namespace}
-                  name={tab.pod}
-                  uid={tab.secretUid}
-                  onSaved={() => {
-                    onEditSaved?.(tab);
-                    onToast?.("Secret 键值已更新");
-                  }}
-                />
-              ) : tab.configMap && tab.configMapReferences ? (
-                <ConfigMapEditorTab
-                  guard={{ id: tab.id, markDirty, requestDiscard }}
-                  clusterId={tab.clusterId}
-                  configMap={tab.configMap}
-                  references={tab.configMapReferences}
-                  onClose={() => onCloseTab(tab.id)}
-                  onSaved={(result) => onEditSaved?.(tab, result)}
-                  setToastMessage={onToast}
-                />
-              ) : (
-                <div style={{ padding: 16, color: "var(--wl-text-secondary)", fontSize: 12 }}>ConfigMap 编辑器缺少资源数据</div>
-              )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShellFilePanelByTab((prev) => {
+                              const cur = prev[tab.id] ?? {
+                                isExpanded: false,
+                                hasUserInteracted: false,
+                                hasShownHint: false,
+                              };
+                              return {
+                                ...prev,
+                                [tab.id]: {
+                                  ...cur,
+                                  isExpanded: true,
+                                  hasUserInteracted: true,
+                                },
+                              };
+                            })
+                          }
+                          title="展开文件窗口"
+                          style={{
+                            width: 20,
+                            height: 48,
+                            borderRadius: 10,
+                            border: "1px solid var(--wl-border-strong)",
+                            backgroundColor: "var(--wl-bg-control)",
+                            color: "var(--wl-text-heading)",
+                            cursor: "pointer",
+                            fontSize: 12,
+                          }}
+                        >
+                          ◀
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : tab.type === "logs" ? (
+                  <LogsTab
+                    clusterId={tab.clusterId}
+                    namespace={tab.namespace}
+                    podName={tab.pod}
+                    container={tab.container}
+                    containers={tab.containers}
+                    source={tab.logSource}
+                    onClose={() => onCloseTab(tab.id)}
+                    isActive={activeTabId === tab.id}
+                  />
+                ) : tab.type === "edit" ? (
+                  <PodYamlEditTab
+                    key={tab.readOnly ? "view" : "edit"}
+                    guard={{ id: tab.id, markDirty, requestDiscard }}
+                    clusterId={tab.clusterId}
+                    namespace={tab.namespace}
+                    podName={tab.pod}
+                    yamlKind={tab.yamlKind ?? "pod"}
+                    onClose={() => onCloseTab(tab.id)}
+                    onSaved={(result) => onEditSaved?.(tab, result)}
+                    isActive={activeTabId === tab.id}
+                    readOnly={tab.readOnly}
+                  />
+                ) : tab.type === "secret-yaml" ? (
+                  <SecretYamlPreview clusterId={tab.clusterId} namespace={tab.namespace} name={tab.pod} />
+                ) : tab.type === "secret-editor" && tab.secretUid ? (
+                  <SecretKeyEditor
+                    guard={{ id: tab.id, markDirty, requestDiscard }}
+                    clusterId={tab.clusterId}
+                    namespace={tab.namespace}
+                    name={tab.pod}
+                    uid={tab.secretUid}
+                    onSaved={() => {
+                      onEditSaved?.(tab);
+                      onToast?.("Secret 键值已更新");
+                    }}
+                  />
+                ) : tab.configMap && tab.configMapReferences ? (
+                  <ConfigMapEditorTab
+                    guard={{ id: tab.id, markDirty, requestDiscard }}
+                    clusterId={tab.clusterId}
+                    configMap={tab.configMap}
+                    references={tab.configMapReferences}
+                    onClose={() => onCloseTab(tab.id)}
+                    onSaved={(result) => onEditSaved?.(tab, result)}
+                    setToastMessage={onToast}
+                  />
+                ) : (
+                  <div style={{ padding: 16, color: "var(--wl-text-secondary)", fontSize: 12 }}>ConfigMap 编辑器缺少资源数据</div>
+                )}
+              </React.Suspense>
             </div>
           ))}
         </div>

@@ -1,3 +1,4 @@
+import "../monaco/monacoInit";
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from "react";
 import * as monaco from "monaco-editor";
 import Editor, { type BeforeMount, type OnMount } from "@monaco-editor/react";

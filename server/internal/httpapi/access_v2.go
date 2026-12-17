@@ -14,7 +14,7 @@ func registerAccessV2Routes(r *gin.Engine, store *auth.Store) {
 	r.GET("/api/auth/admin/scope-groups", requireAdmin(store, func(c *gin.Context) {
 		items, err := store.ListScopeGroups(c.Request.Context())
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"items": items})
@@ -26,12 +26,12 @@ func registerAccessV2Routes(r *gin.Engine, store *auth.Store) {
 			Description string `json:"description"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不合法"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请求体不合法"})
 			return
 		}
 		item, err := store.CreateScopeGroup(c.Request.Context(), body.Name, body.Description)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusCreated, item)
@@ -48,7 +48,7 @@ func registerAccessV2Routes(r *gin.Engine, store *auth.Store) {
 			SortOrder   int    `json:"sortOrder"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不合法"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请求体不合法"})
 			return
 		}
 		if err := store.UpdateScopeGroup(c.Request.Context(), id, body.Name, body.Description, body.SortOrder); err != nil {
@@ -56,7 +56,7 @@ func registerAccessV2Routes(r *gin.Engine, store *auth.Store) {
 			if status == http.StatusInternalServerError {
 				status = http.StatusBadRequest
 			}
-			c.JSON(status, gin.H{"error": err.Error()})
+			writeAPIError(c, status, gin.H{"error": err.Error()})
 			return
 		}
 		c.Status(http.StatusNoContent)
@@ -72,7 +72,7 @@ func registerAccessV2Routes(r *gin.Engine, store *auth.Store) {
 			if status == http.StatusInternalServerError {
 				status = http.StatusBadRequest
 			}
-			c.JSON(status, gin.H{"error": err.Error()})
+			writeAPIError(c, status, gin.H{"error": err.Error()})
 			return
 		}
 		c.Status(http.StatusNoContent)
@@ -87,7 +87,7 @@ func registerAccessV2Routes(r *gin.Engine, store *auth.Store) {
 			ScopeIDs []string `json:"scopeIds"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不合法"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请求体不合法"})
 			return
 		}
 		if err := store.SetScopeGroupScopeIDs(c.Request.Context(), id, body.ScopeIDs); err != nil {
@@ -95,7 +95,7 @@ func registerAccessV2Routes(r *gin.Engine, store *auth.Store) {
 			if status == http.StatusInternalServerError {
 				status = http.StatusBadRequest
 			}
-			c.JSON(status, gin.H{"error": err.Error()})
+			writeAPIError(c, status, gin.H{"error": err.Error()})
 			return
 		}
 		c.Status(http.StatusNoContent)
@@ -112,7 +112,7 @@ func registerAccessV2Routes(r *gin.Engine, store *auth.Store) {
 			if status == http.StatusInternalServerError {
 				status = http.StatusBadRequest
 			}
-			c.JSON(status, gin.H{"error": err.Error()})
+			writeAPIError(c, status, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, grants)
@@ -131,7 +131,7 @@ func registerAccessV2Routes(r *gin.Engine, store *auth.Store) {
 		setUserAuditTarget(c, target.User, "update-grants")
 		var body auth.UserGrants
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不合法"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请求体不合法"})
 			return
 		}
 		if err := store.SetUserGrants(c.Request.Context(), id, body); err != nil {
@@ -139,7 +139,7 @@ func registerAccessV2Routes(r *gin.Engine, store *auth.Store) {
 			if status == http.StatusInternalServerError {
 				status = http.StatusBadRequest
 			}
-			c.JSON(status, gin.H{"error": err.Error()})
+			writeAPIError(c, status, gin.H{"error": err.Error()})
 			return
 		}
 		c.Status(http.StatusNoContent)
@@ -150,7 +150,7 @@ func registerAccessV2Routes(r *gin.Engine, store *auth.Store) {
 		if raw := strings.TrimSpace(c.Query("userId")); raw != "" {
 			id, err := strconv.ParseInt(raw, 10, 64)
 			if err != nil || id <= 0 {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "userId 不合法"})
+				writeAPIError(c, http.StatusBadRequest, gin.H{"error": "userId 不合法"})
 				return
 			}
 			filter.UserID = id
@@ -160,14 +160,14 @@ func registerAccessV2Routes(r *gin.Engine, store *auth.Store) {
 		if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
 			value, err := strconv.Atoi(raw)
 			if err != nil || value <= 0 {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "limit 不合法"})
+				writeAPIError(c, http.StatusBadRequest, gin.H{"error": "limit 不合法"})
 				return
 			}
 			filter.Limit = value
 		}
 		items, err := store.ListAuditLogs(c.Request.Context(), filter)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"items": items})

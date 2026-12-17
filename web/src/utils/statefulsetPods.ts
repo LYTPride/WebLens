@@ -7,24 +7,24 @@ const HEALTH_RANK: Record<string, number> = {
   严重: 3,
 };
 
-/** 是否属于指定 StatefulSet（ownerReferences 优先，否则 name 形如 stsName-<ordinal>） */
-export function podBelongsToStatefulSet(pod: Pod, stsName: string, namespace: string): boolean {
-  if (pod.metadata.namespace !== namespace) return false;
-  const refs = pod.metadata.ownerReferences;
-  if (refs?.length) {
-    for (const r of refs) {
-      if (r.kind === "StatefulSet" && r.name === stsName) return true;
+/** ownerReferences 优先，仅无引用时按 Pod 名末尾的序号回退。 */
+export function indexStatefulSetPods(pods: Pod[]) {
+  const byOwner = new Map<string, Pod[]>();
+  for (const pod of pods) {
+    const { namespace, name, ownerReferences } = pod.metadata;
+    const fallback = /^(.*)-[0-9]+$/.exec(name)?.[1];
+    const owners = ownerReferences?.length
+      ? ownerReferences.filter(ref => ref.kind === "StatefulSet").map(ref => ref.name)
+      : [fallback];
+    for (const owner of new Set(owners)) {
+      if (!owner) continue;
+      const key = namespace + "/" + owner;
+      const children = byOwner.get(key) ?? [];
+      children.push(pod);
+      byOwner.set(key, children);
     }
-    return false;
   }
-  const prefix = `${stsName}-`;
-  if (!pod.metadata.name.startsWith(prefix)) return false;
-  const tail = pod.metadata.name.slice(prefix.length);
-  return /^\d+$/.test(tail);
-}
-
-export function podsOwnedByStatefulSet(pods: Pod[], stsName: string, namespace: string): Pod[] {
-  return pods.filter((p) => podBelongsToStatefulSet(p, stsName, namespace));
+  return byOwner;
 }
 
 export function ordinalFromStsPodName(stsName: string, podName: string): number | null {

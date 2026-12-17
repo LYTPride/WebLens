@@ -152,6 +152,7 @@ export function ConfigMapDescribeContent({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <DescribeEventsSection events={events} />
       <section>
         <h4 style={sectionTitle}>影响范围</h4>
         <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", marginBottom: 8 }}>
@@ -278,8 +279,6 @@ export function ConfigMapDescribeContent({
           <CollapsibleAnnotations annotations={view.annotations} />
         </div>
       </section>
-
-      <DescribeEventsSection events={events} />
     </div>
   );
 }

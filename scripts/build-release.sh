@@ -64,7 +64,7 @@ rm -rf web/dist
     echo ">> 安装前端依赖（npm install）..."
     npm install
   fi
-  npm run build
+  CLOUDSCOPE_VERSION="$VERSION" npm run build
 )
 if [[ ! -f web/dist/index.html ]]; then
   echo "Error: web/dist/index.html not found. Run: cd web && npm run build" >&2

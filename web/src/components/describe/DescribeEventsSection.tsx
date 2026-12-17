@@ -16,7 +16,7 @@ function isWarningEvent(ev: K8sEvent): boolean {
 /**
  * Describe 面板中的 Events 列表。Warning/失败类事件使用主题语义 token，避免浅色主题复用深色浅红文字。
  */
-export const DescribeEventsSection: React.FC<{ events: K8sEvent[]; title?: string }> = ({ events, title = "Events" }) => {
+export const DescribeEventsSection: React.FC<{ events: K8sEvent[]; title?: string; actions?: (event: K8sEvent) => React.ReactNode }> = ({ events, title = "Events", actions }) => {
   return (
     <section>
       <h4 style={sectionTitle}>{title}</h4>
@@ -59,6 +59,7 @@ export const DescribeEventsSection: React.FC<{ events: K8sEvent[]; title?: strin
                 >
                   {ev.message}
                 </div>
+                {isWarning && actions?.(ev)}
               </div>
             );
           })}
