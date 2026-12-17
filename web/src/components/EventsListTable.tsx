@@ -1,4 +1,6 @@
 import React from "react";
+import { ListAgeCell } from "./ListAge";
+import { ResourceTableBody, useRowActions } from "./ResourceTableBody";
 import { ResizableTh } from "./ResizableTh";
 import {
   isEventSortableColumnKey,
@@ -7,7 +9,6 @@ import {
   type EventSortKey,
   buildEventSortStats,
 } from "../utils/resourceListSort";
-import { formatAgeFromMetadata } from "../utils/k8sCreationTimestamp";
 import {
   formatEventInvolved,
   involvedKindToView,
@@ -115,7 +116,6 @@ export type EventsListTableProps = {
   columnWidths: Partial<Record<(typeof EVENT_COLUMN_KEYS)[number], number>>;
   beginResize: (key: (typeof EVENT_COLUMN_KEYS)[number]) => (e: React.MouseEvent) => void;
   totalWidth: number;
-  listAgeNow: number;
   openDescribe: (row: EventSortRow) => void;
   onJumpToResource: (involvedKind: string | undefined, nameFilter: string, namespace?: string, uid?: string) => void;
   nodesNavBlocked?: boolean;
@@ -129,17 +129,13 @@ export function EventsListTable({
   columnWidths,
   beginResize,
   totalWidth,
-  listAgeNow,
   openDescribe,
   onJumpToResource,
   nodesNavBlocked,
 }: EventsListTableProps) {
   const colCount = EVENT_COLUMN_KEYS.length;
 
-  const actions = React.useRef({ openDescribe, onJumpToResource });
-  React.useLayoutEffect(() => {
-    actions.current = { openDescribe, onJumpToResource };
-  }, [openDescribe, onJumpToResource]);
+  const actions = useRowActions({ openDescribe, onJumpToResource });
 
   const columnLabel = (k: (typeof EVENT_COLUMN_KEYS)[number]): string => {
     if (k === "type") return "Type";
@@ -187,7 +183,11 @@ export function EventsListTable({
           })}
         </tr>
       </thead>
-      <tbody className="wl-table-body">
+      <ResourceTableBody rows={sortedRows} sort={listSort ?? "default"}
+        inputs={() => [
+          nodesNavBlocked,
+        ]}
+        placeholder={<>
           {eventsLoading && sortedRows.length === 0 && (
             <tr className="wl-table-row">
               <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
@@ -202,15 +202,10 @@ export function EventsListTable({
               </td>
             </tr>
           )}
-          {sortedRows.map((row) => {
-            const uid = row.metadata?.uid;
-            const ns = row.metadata?.namespace ?? "";
-            const name = row.metadata?.name ?? "";
-            const rowKey = uid || `${ns}/${name}`;
-            const age = formatAgeFromMetadata(row.metadata as { creationTimestamp?: string }, listAgeNow);
-            return <EventRow key={rowKey} row={row} age={age} actions={actions} nodesNavBlocked={nodesNavBlocked} />;
-          })}
-      </tbody>
+        </>}
+      >
+        {(row) => <EventRow row={row} actions={actions} nodesNavBlocked={nodesNavBlocked} />}
+      </ResourceTableBody>
     </table>
   );
 }
@@ -226,9 +221,8 @@ const jumpLabel = (view: ResourceKind): string => {
   return "跳转";
 };
 
-const EventRow = React.memo(function EventRow({ row, age, nodesNavBlocked, actions }: {
+const EventRow = React.memo(function EventRow({ row, nodesNavBlocked, actions }: {
   row: EventSortRow;
-  age: string;
   nodesNavBlocked?: boolean;
   actions: React.MutableRefObject<Pick<EventsListTableProps, "openDescribe" | "onJumpToResource">>;
 }) {
@@ -297,7 +291,7 @@ const EventRow = React.memo(function EventRow({ row, age, nodesNavBlocked, actio
       <td style={{ ...tdStyle, verticalAlign: "top", fontSize: 12, color: "var(--wl-text-secondary)" }}>
         {formatLastSeenCell(row)}
       </td>
-      <td style={{ ...tdStyle, verticalAlign: "top" }}>{age}</td>
+      <ListAgeCell metadata={row.metadata} style={{ ...tdStyle, verticalAlign: "top" }} />
     </tr>
   );
 });

@@ -1,6 +1,8 @@
 import { type Operation } from "../utils/operationProgress";
 import React, { Fragment } from "react";
 import { Pod, getPodContainerNames, deletePod, restartStatefulSet, deleteStatefulSet } from "../api";
+import { ListAgeCell } from "./ListAge";
+import { ResourceTableBody, useRowActions } from "./ResourceTableBody";
 import { ResizableTh } from "./ResizableTh";
 import {
   isStatefulSetSortableColumnKey,
@@ -35,7 +37,6 @@ import {
   secondaryExpandDataCellStyle,
   secondaryExpandTdBase,
 } from "./SecondaryExpandTable";
-import { formatAgeFromMetadata } from "../utils/k8sCreationTimestamp";
 import { trackUsage } from "../utils/usageAnalytics";
 import { CopyIcon } from "./icons/CopyIcon";
 
@@ -61,7 +62,6 @@ interface Props {
   statefulsetMenuOpenKey: string | null;
   statefulsetRowBusyKey: string | null;
   statefulsetStsStatsByKey: Map<string, { owned: Pod[]; stats: ReturnType<typeof buildStatefulSetSortStats>; }>;
-  listAgeNow: number;
   expandedStatefulSetKeys: Set<string>;
   setExpandedStatefulSetKeys: React.Dispatch<React.SetStateAction<Set<string>>>;
   openDescribeForStatefulSet: (s: StatefulSetRow) => void;
@@ -100,7 +100,7 @@ interface Props {
 export function StatefulSetsListTable({
   stsTableTotalWidth, stsColumnWidths, statefulsetsListSort, setStatefulsetsListSort,
   beginResizeSts, statefulsetLoading, statefulsetItems, sortedStatefulSets,
-  statefulsetMenuOpenKey, statefulsetRowBusyKey, statefulsetStsStatsByKey, listAgeNow,
+  statefulsetMenuOpenKey, statefulsetRowBusyKey, statefulsetStsStatsByKey,
   expandedStatefulSetKeys, setExpandedStatefulSetKeys, openDescribeForStatefulSet, copyName,
   statefulsetMenuTriggerRef, effectiveClusterId, setStatefulsetMenuOpenKey,
   menuItemStyleForDropdown, canResourceWrite, setConfirmZero, setDeployScaleInput,
@@ -110,6 +110,11 @@ export function StatefulSetsListTable({
   openDescribeForPod, podMenuTriggerRef, setPodMenuOpenKey, setPodMenuSubmenu, podMenuSubmenu,
   canPodExec, openEditTab, trackOperation, openForceDelete, openPanelTab,
 }: Props) {
+  const actions = useRowActions({
+    openDescribeForStatefulSet, copyName, openAuditedActionConfirm, usageScopeFields, openEditStatefulSetTab,
+    openDescribeForPod, openEditTab, trackOperation, openForceDelete, openPanelTab,
+  });
+
   return (
     <>
       <table
@@ -155,22 +160,30 @@ export function StatefulSetsListTable({
             ))}
           </tr>
         </thead>
-        <tbody className="wl-table-body">
-          {statefulsetLoading && statefulsetItems.length === 0 && (
-            <tr className="wl-table-row">
-              <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                加载中…
-              </td>
-            </tr>
-          )}
-          {!statefulsetLoading && sortedStatefulSets.length === 0 && (
-            <tr className="wl-table-row">
-              <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                暂无 StatefulSet
-              </td>
-            </tr>
-          )}
-          {sortedStatefulSets.map((raw) => {
+        <ResourceTableBody rows={sortedStatefulSets} sort={statefulsetsListSort}
+          inputs={(_row, key) => [
+            statefulsetMenuOpenKey === key, statefulsetRowBusyKey === key, statefulsetStsStatsByKey.get(key),
+            expandedStatefulSetKeys.has(key), effectiveClusterId, canResourceWrite, stsPodExpandColumnWidths,
+            beginResizeStsPodExpand, stsPodExpandTotalWidth, podMenuOpenKey, podMenuSubmenu, canPodExec,
+          ]}
+          placeholder={<>
+            {statefulsetLoading && statefulsetItems.length === 0 && (
+              <tr className="wl-table-row">
+                <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                  加载中…
+                </td>
+              </tr>
+            )}
+            {!statefulsetLoading && sortedStatefulSets.length === 0 && (
+              <tr className="wl-table-row">
+                <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                  暂无 StatefulSet
+                </td>
+              </tr>
+            )}
+          </>}
+        >
+          {(raw) => {
             const s = raw as StatefulSetRow;
             const menuKey = `${s.metadata.namespace ?? ""}/${s.metadata.name}`;
             const isMenuOpen = statefulsetMenuOpenKey === menuKey;
@@ -183,7 +196,6 @@ export function StatefulSetsListTable({
               whiteSpace: "nowrap",
               maxWidth: 0,
             };
-            const age = formatAgeFromMetadata(s.metadata, listAgeNow);
             const ns = s.metadata.namespace ?? "";
             const sname = s.metadata.name;
             const expanded = expandedStatefulSetKeys.has(menuKey);
@@ -267,7 +279,7 @@ export function StatefulSetsListTable({
                           className="wl-table-hover-copy__truncate"
                           onClick={(e) => {
                             e.stopPropagation();
-                            openDescribeForStatefulSet(s);
+                            actions.current.openDescribeForStatefulSet(s);
                           }}
                           style={{
                             padding: 0,
@@ -286,7 +298,7 @@ export function StatefulSetsListTable({
                         className="wl-table-hover-copy__btn"
                         onClick={(e) => {
                           e.stopPropagation();
-                          copyName(s.metadata.name);
+                          actions.current.copyName(s.metadata.name);
                         }}
                         title="复制 StatefulSet 名称"
                         aria-label={`复制 StatefulSet 名称：${s.metadata.name}`}
@@ -307,9 +319,7 @@ export function StatefulSetsListTable({
                   <td style={baseCell} title={ordinalsStr}>
                     {ordinalsStr}
                   </td>
-                  <td style={baseCell} title={age}>
-                    {age}
-                  </td>
+                  <ListAgeCell metadata={s.metadata} style={baseCell} title />
                   <td style={baseCell} onClick={(e) => e.stopPropagation()}>
                     <span
                       style={{
@@ -399,6 +409,7 @@ export function StatefulSetsListTable({
                           onClick={() => {
                             setStatefulsetMenuOpenKey(null);
                             if (!effectiveClusterId) return;
+                            const { openAuditedActionConfirm, usageScopeFields } = actions.current;
                             openAuditedActionConfirm({
                               title: "确认重启 1 个 StatefulSet？",
                               description: "将按策略滚动更新 Pod。",
@@ -443,7 +454,7 @@ export function StatefulSetsListTable({
                           className="wl-menu-item"
                           style={menuItemStyleForDropdown}
                           disabled={rowBusy}
-                          onClick={() => openEditStatefulSetTab(s)}
+                          onClick={() => actions.current.openEditStatefulSetTab(s)}
                         >
                           <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
                         </button>
@@ -458,6 +469,7 @@ export function StatefulSetsListTable({
                           onClick={() => {
                             setStatefulsetMenuOpenKey(null);
                             if (!effectiveClusterId) return;
+                            const { openAuditedActionConfirm, usageScopeFields } = actions.current;
                             openAuditedActionConfirm({
                               title: "确认删除 1 个 StatefulSet？",
                               description: "删除后不可恢复。",
@@ -504,7 +516,7 @@ export function StatefulSetsListTable({
                   </td>
                 </tr>
                 {expanded && (
-                  <tr className="wl-table-row">
+                  <tr data-detail="" className="wl-table-row">
                     <td
                       colSpan={8}
                       style={{
@@ -648,7 +660,7 @@ export function StatefulSetsListTable({
                                         <button
                                           type="button"
                                           className="wl-table-hover-copy__name-multiline"
-                                          onClick={() => openDescribeForPod(p)}
+                                          onClick={() => actions.current.openDescribeForPod(p)}
                                           style={{
                                             padding: 0,
                                             border: "none",
@@ -675,7 +687,7 @@ export function StatefulSetsListTable({
                                       <button
                                         type="button"
                                         className="wl-table-hover-copy__btn"
-                                        onClick={() => copyName(p.metadata.name)}
+                                        onClick={() => actions.current.copyName(p.metadata.name)}
                                         title="复制 Pod 名称"
                                         aria-label={`复制 Pod 名称：${p.metadata.name}`}
                                       >
@@ -807,7 +819,7 @@ export function StatefulSetsListTable({
                                           </button>
                                           <button
                                             type="button"
-                                            onClick={() => openEditTab(p)}
+                                            onClick={() => actions.current.openEditTab(p)}
                                             className="wl-menu-item"
                                             style={menuItemStyleForDropdown}
                                           >
@@ -821,6 +833,7 @@ export function StatefulSetsListTable({
                                               if (!effectiveClusterId) return;
                                               const ns0 = p.metadata.namespace;
                                               const name0 = p.metadata.name;
+                                              const { openAuditedActionConfirm, trackOperation, usageScopeFields } = actions.current;
                                               openAuditedActionConfirm({
                                                 title: "确认删除 1 个 Pod？",
                                                 description: "删除后 Pod 将终止并从集群移除。",
@@ -866,7 +879,7 @@ export function StatefulSetsListTable({
                                               type="button"
                                               className="wl-menu-item wl-menu-item-danger"
                                               style={menuItemStyleForDropdown}
-                                              onClick={() => openForceDelete([p])}
+                                              onClick={() => actions.current.openForceDelete([p])}
                                             >
                                               <span style={{ marginRight: 8 }}>🗑</span> Force Delete
                                             </button>
@@ -879,7 +892,7 @@ export function StatefulSetsListTable({
                                                 key={c}
                                                 type="button"
                                                 onClick={() =>
-                                                  openPanelTab(podMenuSubmenu, p, c)
+                                                  actions.current.openPanelTab(podMenuSubmenu, p, c)
                                                 }
                                                 className="wl-menu-item"
                                                 style={menuItemStyleForDropdown}
@@ -903,8 +916,8 @@ export function StatefulSetsListTable({
                 )}
               </Fragment>
             );
-          })}
-        </tbody>
+          }}
+        </ResourceTableBody>
       </table>
     </>
   );

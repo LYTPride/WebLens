@@ -218,6 +218,64 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       await page.getByText(/正在重连/).waitFor();
       await page.getByText(/● 实时同步/).waitFor();
     });
+    await t.test("表头、恢复默认排序与 Watch 重排按动效设置反馈，连续更新降级", async () => {
+      const restarts = page.locator("th[aria-sort]").filter({ hasText: "Restarts" });
+      const rows = page.locator(".wl-table-body > tr");
+      const moves = () => rows.evaluateAll(items => items.flatMap(row =>
+        row.getAnimations().filter(a => a.effect.getKeyframes()[0].transform).map(a => {
+          const dy = new DOMMatrix(a.effect.getKeyframes()[0].transform).m42;
+          a.finish();
+          return Math.sign(dy);
+        })));
+      const highlights = () => rows.evaluateAll(items => items.filter(row =>
+        row.getAnimations().some(a => a.id === "wl-sort-highlight")).length);
+      const resetSort = page.getByText("恢复默认排序", { exact: true });
+      const update = count => page.evaluate(object => {
+        const stream = window.streams["/api/clusters/local/pods/watch"];
+        stream.enqueue(new TextEncoder().encode(JSON.stringify({ type: "MODIFIED", object }) + "\n"));
+      }, { ...pod, metadata: { ...metadata, uid: "new" },
+        status: { ...pod.status, containerStatuses: [{ ...pod.status.containerStatuses[0], restartCount: count }] } });
+      await restarts.click();
+      assert.match(await rows.first().innerText(), /checkout-other/);
+      assert.deepEqual(await moves(), [1, -1]);
+      await resetSort.click();
+      assert.deepEqual(await moves(), [1, -1]);
+      await restarts.click();
+      assert.deepEqual(await moves(), [1, -1]);
+      await update(0);
+      await rows.first().getByText("checkout", { exact: true }).waitFor();
+      assert.deepEqual(await moves(), [1, -1]);
+      await update(4);
+      await rows.last().getByText("4", { exact: true }).waitFor();
+      assert.deepEqual(await moves(), []);
+      assert.equal(await highlights(), 2);
+      await update(3);
+      await rows.last().getByText("3", { exact: true }).waitFor();
+      assert.deepEqual(await moves(), []);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const enhance = page.getByRole("button", { name: "增强动态效果" });
+      const reduce = page.getByRole("button", { name: "减少动态效果" });
+      await enhance.waitFor();
+      await resetSort.click();
+      assert.deepEqual(await moves(), []);
+      assert.equal(await highlights(), 2);
+      await enhance.click();
+      await reduce.waitFor();
+      assert.equal(await highlights(), 0);
+      await restarts.click();
+      assert.deepEqual(await moves(), [1, -1]);
+      await reduce.click();
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await enhance.waitFor();
+      await update(0);
+      await rows.first().getByText("checkout", { exact: true }).waitFor();
+      assert.equal(await highlights(), 2);
+      await enhance.click();
+      await update(3);
+      await rows.last().getByText("3", { exact: true }).waitFor();
+      await resetSort.click();
+      assert.deepEqual(await moves(), [1, -1]);
+    });
     await t.test("异常优先排序、Pod 调度事件定位 PVC、返回原 Pod", async () => {
       const health = page.locator("th[aria-sort]").filter({ hasText: "状态标签" });
       const first = page.locator("tbody tr").first();
@@ -418,6 +476,44 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
         await page.getByTitle("关闭全部", { exact: true }).click();
         await page.locator(".monaco-editor").first().waitFor({ state: "detached" });
       }
+    });
+    await t.test("大列表滚动、跨窗口全选与可视行排序动效", async () => {
+      const items = Array.from({ length: 500 }, (_, i) => ({
+        ...pod, metadata: { ...metadata, name: "worker-" + (500 - i), uid: "worker-" + i,
+          creationTimestamp: new Date(Date.now() - 10000 - 2000 * i).toISOString() },
+      }));
+      await page.route("**/api/clusters/local/pods?*", route =>
+        route.fulfill({ json: { items, serverTimeMs: Date.now() } }));
+      await page.getByText("刷新列表", { exact: true }).click();
+      const rows = page.locator(".wl-resource-table-body > tr.wl-table-row");
+      await rows.first().getByText("worker-500", { exact: true }).waitFor();
+      assert.ok(await rows.count() < 50);
+      const pane = page.locator(".wl-resource-table-body").locator("../..");
+      const all = page.locator("thead input[type=checkbox]").first();
+      await all.check();
+      await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await rows.last().getByText("worker-1", { exact: true }).waitFor();
+      assert.ok(await rows.last().getByRole("checkbox").isChecked());
+      assert.ok(await rows.count() < 50);
+      await all.uncheck();
+      await pane.evaluate(el => { el.scrollTop = 0; });
+      await rows.first().getByText("worker-500", { exact: true }).waitFor();
+      assert.ok(!await rows.first().getByRole("checkbox").isChecked());
+      await page.locator("th[aria-sort]").first().click();
+      await rows.first().getByText("worker-1", { exact: true }).waitFor();
+      const moving = await rows.evaluateAll(items => items.filter(row =>
+        row.getAnimations().some(a => a.effect.getKeyframes()[0].transform)).length);
+      assert.ok(moving > 0 && moving < await rows.count());
+      const filter = page.getByPlaceholder("按 Name 关键字过滤");
+      await filter.fill("worker-500");
+      await rows.first().getByText("worker-500", { exact: true }).waitFor();
+      assert.equal(await rows.count(), 1);
+      const age = rows.first().locator("td").nth(4);
+      const initialAge = await age.innerText();
+      assert.match(initialAge, /s$/);
+      await page.waitForFunction(value => document.querySelector(".wl-resource-table-body tr td:nth-child(5)")?.textContent !== value, initialAge);
+      assert.equal(await rows.first().evaluate(row => row.getAnimations().length), 0);
+      await page.getByRole("button", { name: "减少动态效果" }).waitFor();
     });
     assert.deepEqual(errors, []);
   } catch (err) {

@@ -2,6 +2,8 @@ import { type Operation } from "../utils/operationProgress";
 import { type ResourceTarget } from "../utils/resourceNavigation";
 import React from "react";
 import { Pod, getPodContainerNames, deletePod } from "../api";
+import { ListAgeCell } from "./ListAge";
+import { ResourceTableBody, useRowActions } from "./ResourceTableBody";
 import { ResizableTh } from "./ResizableTh";
 import { SelectionHeaderCell } from "./SelectionHeaderCell";
 import { isPodSortableColumnKey, type ResourceListSortState, type PodSortKey } from "../utils/resourceListSort";
@@ -38,7 +40,6 @@ interface Props {
   beginResizePod: (colKey: (typeof POD_COLUMN_KEYS)[number]) => (e: React.MouseEvent) => void;
   listAgeNow: number;
   podMenuOpenKey: string | null;
-  podsSortMoveHighlight: Set<string>;
   selectedPodKeys: Set<string>;
   openDescribeForPod: (pod: Pod) => void;
   copyName: (value: string) => void;
@@ -61,12 +62,17 @@ interface Props {
 export function PodsListTable({
   pods, exactTarget, syncState, podTableTotalWidth, podColumnWidths, canResourceWrite,
   podTableHeaderSelectRef, sortedPods, setSelectedPodKeys, podsListSort, setPodsListSort,
-  beginResizePod, listAgeNow, podMenuOpenKey, podsSortMoveHighlight, selectedPodKeys,
+  beginResizePod, listAgeNow, podMenuOpenKey, selectedPodKeys,
   openDescribeForPod, copyName, podMenuTriggerRef, setPodMenuOpenKey, setPodMenuSubmenu,
   podMenuSubmenu, menuItemStyleForDropdown, canPodExec, openEditTab, effectiveClusterId,
   openAuditedActionConfirm, trackOperation, usageScopeFields, setError, openForceDelete,
   openPanelTab,
 }: Props) {
+  const actions = useRowActions({
+    openDescribeForPod, copyName, openEditTab, openAuditedActionConfirm, trackOperation, usageScopeFields,
+    openForceDelete, openPanelTab,
+  });
+
   return (
     <>
       {!pods.length && !exactTarget && syncState === "实时同步" && <div className="wl-context">当前作用域暂无 Pod</div>}
@@ -130,11 +136,15 @@ export function PodsListTable({
             })}
           </tr>
         </thead>
-        <tbody className="wl-table-body">
-          {sortedPods.map((p) => {
+        <ResourceTableBody rows={sortedPods} sort={podsListSort}
+          inputs={(_row, key) => [
+            podMenuOpenKey === key, canResourceWrite, selectedPodKeys.has(key), podMenuSubmenu, canPodExec,
+            effectiveClusterId,
+          ]}
+        >
+          {(p) => {
             const { text: statusText, restarts } = getPodStatusInfo(p);
             const node = p.spec?.nodeName ?? "-";
-            const age = formatAgeFromMetadata(p.metadata, listAgeNow);
             if (
               typeof localStorage !== "undefined" &&
               localStorage.getItem("weblens_debug_pod_age") === "1"
@@ -148,7 +158,7 @@ export function PodsListTable({
                   uid: u,
                   eventHint: "pods-table",
                   creationTimestamp: readCreationTimestampFromMetadata(p.metadata),
-                  ageLabel: age,
+                  ageLabel: formatAgeFromMetadata(p.metadata, listAgeNow),
                 });
               }
             }
@@ -171,9 +181,7 @@ export function PodsListTable({
               return (
               <tr
                 key={p.metadata.uid}
-                className={`wl-table-row${
-                  podsSortMoveHighlight.has(p.metadata.uid) ? " wl-row-sort-position-changed" : ""
-                }${isMenuOpen ? " wl-table-row--menu-open" : ""}`}
+                className={`wl-table-row${isMenuOpen ? " wl-table-row--menu-open" : ""}`}
               >
                 <td
                   style={{ ...tdStyle, width: LIST_SELECT_COL_WIDTH, textAlign: "center" }}
@@ -203,7 +211,7 @@ export function PodsListTable({
                       <button
                         type="button"
                         className="wl-table-hover-copy__truncate"
-                        onClick={() => openDescribeForPod(p)}
+                        onClick={() => actions.current.openDescribeForPod(p)}
                         style={{
                           padding: 0,
                           margin: 0,
@@ -219,7 +227,7 @@ export function PodsListTable({
                     <button
                       type="button"
                       className="wl-table-hover-copy__btn"
-                      onClick={() => copyName(p.metadata.name)}
+                      onClick={() => actions.current.copyName(p.metadata.name)}
                       title="复制 Pod 名称"
                       aria-label={`复制 Pod 名称：${p.metadata.name}`}
                     >
@@ -229,7 +237,7 @@ export function PodsListTable({
                 </td>
                 <td style={baseCellNoWrap} title={p.metadata.namespace}>{p.metadata.namespace}</td>
                 <td style={baseCellNoWrap} title={node}>{node}</td>
-                <td style={baseCellNoWrap} title={age}>{age}</td>
+                <ListAgeCell metadata={p.metadata} style={baseCellNoWrap} title />
                 <td style={baseCellNoWrap}>
                   <PodHealthPill label={healthLabel} title={reasonsText || undefined} />
                 </td>
@@ -314,7 +322,7 @@ export function PodsListTable({
                         </button>
                         <button
                           type="button"
-                          onClick={() => openEditTab(p)}
+                          onClick={() => actions.current.openEditTab(p)}
                           className="wl-menu-item"
                           style={menuItemStyleForDropdown}
                         >
@@ -328,6 +336,7 @@ export function PodsListTable({
                             if (!effectiveClusterId) return;
                             const ns = p.metadata.namespace;
                             const name = p.metadata.name;
+                            const { openAuditedActionConfirm, trackOperation, usageScopeFields } = actions.current;
                             openAuditedActionConfirm({
                               title: "确认删除 1 个 Pod？",
                               description: "删除后 Pod 将终止并从集群移除。",
@@ -364,7 +373,7 @@ export function PodsListTable({
                             type="button"
                             className="wl-menu-item wl-menu-item-danger"
                             style={menuItemStyleForDropdown}
-                            onClick={() => openForceDelete([p])}
+                            onClick={() => actions.current.openForceDelete([p])}
                           >
                             <span style={{ marginRight: 8 }}>🗑</span> Force Delete
                           </button>
@@ -376,7 +385,7 @@ export function PodsListTable({
                             <button
                               key={c}
                               type="button"
-                              onClick={() => openPanelTab(podMenuSubmenu, p, c)}
+                              onClick={() => actions.current.openPanelTab(podMenuSubmenu, p, c)}
                               className="wl-menu-item"
                               style={menuItemStyleForDropdown}
                             >
@@ -391,8 +400,8 @@ export function PodsListTable({
                 </td>
               </tr>
               );
-            })}
-        </tbody>
+          }}
+        </ResourceTableBody>
       </table>
     </>
   );

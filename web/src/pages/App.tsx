@@ -22,7 +22,6 @@ import {
   DeploymentRow,
   StatefulSetRow,
   IngressRow,
-  deploymentTableSortRowId,
 } from "../resourceList/tableDefinitions";
 import { useResourceList } from "../resourceList/useResourceList";
 import { useWorkspaceTabs } from "../hooks/useWorkspaceTabs";
@@ -88,6 +87,7 @@ import {
 } from "../api";
 import { Sidebar } from "../components/Sidebar";
 import { CloudScopeLogo } from "../components/CloudScopeLogo";
+import { MotionToggleButton } from "../components/MotionToggleButton";
 import { ThemeToggleButton } from "../components/ThemeToggleButton";
 import { AboutDialog } from "../components/AboutDialog";
 import { UserMenu } from "../auth/UserMenu";
@@ -219,7 +219,8 @@ import {
   STS_POD_EXPAND_KEYS,
   SECONDARY_EXPAND_MIN_COL_WIDTH,
 } from "../resourceList/secondaryExpandTableConfig";
-import { useSortedRowPositionChangeHighlight } from "../hooks/useSortedRowPositionChangeHighlight";
+import { ClockSkewHint, ListAgeProvider } from "../components/ListAge";
+import { ageSortLiveUntil } from "../utils/k8sCreationTimestamp";
 import { useNowTick } from "../hooks/useNowTick";
 import { useSecretsList } from "../hooks/useSecretsList";
 import {
@@ -240,8 +241,6 @@ import {
   setResourceAccessDecision,
 } from "../utils/resourceAccessCache";
 import {
-  CLOCK_SKEW_WARN_THRESHOLD_MS,
-  getClockSkewMs,
   getCurrentServerNow,
   newServerClockSnapshot,
   type ServerClockSnapshot,
@@ -467,12 +466,8 @@ const clusterComboTextEllipsisStyle: React.CSSProperties = {
   whiteSpace: "nowrap",
 };
 
-function sortActions<T>(value: T | null, set: (value: T | null) => void) {
-  return { active: !!value, reset: () => set(null), restore: () => set(value) };
-}
-
-function podTableSortRowId(p: Pod): string {
-  return p.metadata.uid;
+function sortActions<T extends { key: string }>(value: T | null, set: (value: T | null) => void) {
+  return { key: value?.key, active: !!value, reset: () => set(null), restore: () => set(value) };
 }
 
 function serviceTableSortRowId(row: K8sItem): string {
@@ -905,14 +900,6 @@ export const App: React.FC = () => {
       currentView === "events" ||
       currentView === "nodes" ||
       describeTarget !== null);
-
-  const clientNowTick = useNowTick(1000, listAgeTickActive);
-  const listAgeNow = useMemo(
-    () => getCurrentServerNow(serverClockSnapshot, clientNowTick),
-    [serverClockSnapshot, clientNowTick],
-  );
-  const serverClockSkewMs = useMemo(() => Math.round(getClockSkewMs(listAgeNow)), [listAgeNow]);
-  const showServerClockSkewHint = Math.abs(serverClockSkewMs) > CLOCK_SKEW_WARN_THRESHOLD_MS;
 
   useEffect(() => {
     restoreScroll.current = null;
@@ -2828,6 +2815,16 @@ export const App: React.FC = () => {
     pods, deployments: deploymentItems, statefulsets: statefulsetItems, configmaps: configMapItems,
     persistentvolumeclaims: pvcItems, services: serviceItems, ingresses: ingressItems, secrets: secretsList.items,
   } as Partial<Record<ResourceKind, Array<K8sItem | Pod | SecretSummary>>>)[currentView] ?? [];
+  const ageRows = currentView === "events" ? eventItems : currentView === "nodes" ? nodeItems : targetRows;
+  const liveUntil = useMemo(() => activeSort?.key === "age" ? ageSortLiveUntil(ageRows) : 0,
+    [activeSort?.key, ageRows]);
+  const liveSort = liveUntil > getCurrentServerNow(serverClockSnapshot, Date.now());
+  const appTick = listAgeTickActive && (describeTarget !== null || liveSort);
+  const clientNowTick = useNowTick(1000, appTick);
+  const listAgeNow = useMemo(
+    () => getCurrentServerNow(serverClockSnapshot, appTick ? clientNowTick : Date.now()),
+    [serverClockSnapshot, clientNowTick, appTick, liveUntil],
+  );
   const filteredPods = useMemo(() => {
     const rows = podFilter
       ? "ownerUids" in podFilter ? ownedPods(pods, podFilter)
@@ -3334,50 +3331,6 @@ export const App: React.FC = () => {
     [selectedConfigMapKeys, visibleConfigMapKeysSet],
   );
 
-  const podSortMembershipKey = useMemo(
-    () =>
-      [...filteredPods]
-        .map((p) => podTableSortRowId(p))
-        .filter(Boolean)
-        .sort()
-        .join("|"),
-    [filteredPods],
-  );
-
-  const podsSortSpecKey = podsListSort ? `${podsListSort.key}:${podsListSort.direction}` : "";
-
-  const podsSortMoveHighlight = useSortedRowPositionChangeHighlight({
-    sortedRows: sortedPods,
-    sortActive: !!podsListSort,
-    getId: podTableSortRowId,
-    membershipKey: podSortMembershipKey,
-    sortSpecKey: podsSortSpecKey,
-    viewActive: currentView === "pods",
-  });
-
-  const deploymentSortMembershipKey = useMemo(
-    () =>
-      [...filteredDeployments]
-        .map((d) => deploymentTableSortRowId(d))
-        .filter(Boolean)
-        .sort()
-        .join("|"),
-    [filteredDeployments],
-  );
-
-  const deploymentsSortSpecKey = deploymentsListSort
-    ? `${deploymentsListSort.key}:${deploymentsListSort.direction}`
-    : "";
-
-  const deploymentsSortMoveHighlight = useSortedRowPositionChangeHighlight({
-    sortedRows: sortedDeployments,
-    sortActive: !!deploymentsListSort,
-    getId: deploymentTableSortRowId,
-    membershipKey: deploymentSortMembershipKey,
-    sortSpecKey: deploymentsSortSpecKey,
-    viewActive: currentView === "deployments",
-  });
-
   const podTableTotalWidth = useMemo(
     () => LIST_SELECT_COL_WIDTH + podDataColumnsWidth,
     [podDataColumnsWidth],
@@ -3872,6 +3825,7 @@ export const App: React.FC = () => {
             padding: "8px 12px",
           }}
         >
+          <MotionToggleButton />
           <ThemeToggleButton />
           {isAdmin && (
             <>
@@ -4588,6 +4542,7 @@ export const App: React.FC = () => {
           </div>
         </div>
 
+        <ListAgeProvider clock={serverClockSnapshot} now={appTick ? listAgeNow : undefined} active={listAgeTickActive}>
         <main
           style={{
             flex: 1,
@@ -4889,17 +4844,7 @@ export const App: React.FC = () => {
                         currentView === "persistentvolumeclaims" ||
                         currentView === "configmaps" ||
                         currentView === "events") &&
-                      showServerClockSkewHint && (
-                        <span
-                          className="wl-list-inline-warn-accent"
-                          title={`本地与服务端时间偏差约 ${Math.abs(serverClockSkewMs)}ms`}
-                        >
-                          <span aria-hidden style={{ fontSize: 13, lineHeight: 1 }}>
-                            ⏱
-                          </span>
-                          本地时间与集群时间存在偏差，Age 已按服务端时间校准
-                        </span>
-                      )}
+                      <ClockSkewHint />}
                     {!applyingSelection && currentView === "pods" && hasNonHealthyPods && sortAlert(
                       "当前范围内存在非“健康”状态的 Pod，点击此处或「状态标签」列可将异常排在最前。",
                       () => setPodsListSort({ key: "health", direction: "desc" }),
@@ -5013,7 +4958,7 @@ export const App: React.FC = () => {
                 <PodsListTable {...{
                   pods, exactTarget, syncState, podTableTotalWidth, podColumnWidths, canResourceWrite,
                   podTableHeaderSelectRef, sortedPods, setSelectedPodKeys, podsListSort, setPodsListSort,
-                  beginResizePod, listAgeNow, podMenuOpenKey, podsSortMoveHighlight, selectedPodKeys,
+                  beginResizePod, listAgeNow, podMenuOpenKey, selectedPodKeys,
                   openDescribeForPod, copyName, podMenuTriggerRef, setPodMenuOpenKey, setPodMenuSubmenu,
                   podMenuSubmenu, menuItemStyleForDropdown, canPodExec, openEditTab, effectiveClusterId,
                   openAuditedActionConfirm, trackOperation, usageScopeFields, setError, openForceDelete,
@@ -5024,7 +4969,7 @@ export const App: React.FC = () => {
                   deployTableTotalWidth, deployColumnWidths, canResourceWrite, deployTableHeaderSelectRef,
                   sortedDeployments, setSelectedDeploymentKeys, deploymentsListSort, setDeploymentsListSort,
                   beginResizeDeploy, deploymentLoading, deploymentItems, deploymentMenuOpenKey,
-                  deploymentRowBusyKey, listAgeNow, deploymentsSortMoveHighlight, selectedDeploymentKeys,
+                  deploymentRowBusyKey, selectedDeploymentKeys,
                   openDescribeForDeployment, copyName, deploymentMenuTriggerRef, effectiveClusterId,
                   setDeploymentMenuOpenKey, menuItemStyleForDropdown, setConfirmZero, setDeployScaleInput,
                   setDeployScaleModal, openAuditedActionConfirm, setDeploymentRowBusyKey, trackOperation,
@@ -5035,7 +4980,7 @@ export const App: React.FC = () => {
                 <StatefulSetsListTable {...{
                   stsTableTotalWidth, stsColumnWidths, statefulsetsListSort, setStatefulsetsListSort,
                   beginResizeSts, statefulsetLoading, statefulsetItems, sortedStatefulSets,
-                  statefulsetMenuOpenKey, statefulsetRowBusyKey, statefulsetStsStatsByKey, listAgeNow,
+                  statefulsetMenuOpenKey, statefulsetRowBusyKey, statefulsetStsStatsByKey,
                   expandedStatefulSetKeys, setExpandedStatefulSetKeys, openDescribeForStatefulSet, copyName,
                   statefulsetMenuTriggerRef, effectiveClusterId, setStatefulsetMenuOpenKey,
                   menuItemStyleForDropdown, canResourceWrite, setConfirmZero, setDeployScaleInput,
@@ -5049,7 +4994,7 @@ export const App: React.FC = () => {
                 <IngressesListTable {...{
                   ingressTableTotalWidth, ingressColumnWidths, ingressesListSort, setIngressesListSort,
                   beginResizeIngress, ingressLoading, ingressItems, sortedIngresses, expandedIngressKeys,
-                  ingressMenuOpenKey, ingressRowBusyKey, ingressTroubleshootByKey, listAgeNow, setExpandedIngressKeys, openDescribeForIngress, copyName,
+                  ingressMenuOpenKey, ingressRowBusyKey, ingressTroubleshootByKey, setExpandedIngressKeys, openDescribeForIngress, copyName,
                   ingressMenuTriggerRef, effectiveClusterId, setIngressMenuOpenKey, menuItemStyleForDropdown,
                   openEditIngressTab, canResourceWrite, openAuditedActionConfirm, setIngressRowBusyKey,
                   usageScopeFields, setIngressItems, setToastMessage, setError, ingressRuleColumnWidths,
@@ -5070,7 +5015,6 @@ export const App: React.FC = () => {
                     diagnosticsByKey={serviceDiagnostics}
                     endpointsByKey={serviceEndpointsByKey}
                     pods={pods}
-                    listAgeNow={listAgeNow}
                     effectiveClusterId={effectiveClusterId}
                     canWrite={canResourceWrite}
                     menuOpenKey={serviceMenuOpenKey}
@@ -5105,7 +5049,6 @@ export const App: React.FC = () => {
                     beginResize={beginResizePvc}
                     totalWidth={pvcTableTotalWidth}
                     pods={pods}
-                    listAgeNow={listAgeNow}
                     effectiveClusterId={effectiveClusterId}
                     canWrite={canResourceWrite}
                     menuOpenKey={pvcMenuOpenKey}
@@ -5156,7 +5099,6 @@ export const App: React.FC = () => {
                     totalWidth={configMapTableTotalWidth}
                     refsByKey={configMapRefsByKey}
                     risksByKey={configMapRisksByKey}
-                    listAgeNow={listAgeNow}
                     effectiveClusterId={effectiveClusterId}
                     canWrite={canResourceWrite}
                     selectedKeys={selectedConfigMapKeys}
@@ -5209,7 +5151,6 @@ export const App: React.FC = () => {
                     columnWidths={eventColumnWidths}
                     beginResize={beginResizeEvent}
                     totalWidth={eventTableTotalWidth}
-                    listAgeNow={listAgeNow}
                     openDescribe={openDescribeForEvent}
                     onJumpToResource={jumpFromEventToResource}
                     nodesNavBlocked={nodesNavBlockedGlobal}
@@ -5248,7 +5189,6 @@ export const App: React.FC = () => {
                       beginResize={beginResizeNode}
                       totalWidth={nodeTableTotalWidth}
                       pods={pods}
-                      listAgeNow={listAgeNow}
                       effectiveClusterId={effectiveClusterId}
                       menuOpenKey={nodeMenuOpenKey}
                       setMenuOpenKey={setNodeMenuOpenKey}
@@ -5273,6 +5213,7 @@ export const App: React.FC = () => {
             </React.Suspense>
           </div>
         </main>
+        </ListAgeProvider>
       </div>
 
       <BottomPanel

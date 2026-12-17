@@ -18,6 +18,7 @@
 ## 顶栏右上角
 
 - **形态**：右上角为 **轻量 icon 操作区**（无大块文字按钮区）。
+- **列表动效**按钮位于主题按钮左侧。带速度线的圆点表示增强模式，斜线圆点表示减少模式。`ThemeContext` 在用户手动切换前跟随系统，之后使用本地存储的 `weblens-motion`。自动降级不改写偏好。
 - **主题切换**：`web/src/components/ThemeToggleButton.tsx`，太阳 / 月亮线条 icon，交叉淡入淡出。
 - **平台配置** 仅管理员可见。悬停时仅齿轮图标提亮。点击后依次显示「kubeconfig目录」「集群设置」「关于系统」。相邻菜单项之间使用 1px 实线分隔，颜色取自 `var(--wl-border-subtle)`，随明暗主题切换。末项不加底线。
 
@@ -48,7 +49,7 @@
 
 - **批量操作条**（`App.tsx` 中 Pods / Deployments 多选条）：样式变量在 **`tokens.css`** 的 **`--wl-bulk-bar-*`**、**`--wl-bulk-label-*`**、**`--wl-bulk-btn-danger|secondary|ghost-*`**、**`--wl-bulk-btn-hover-overlay`**；浅色下危险按钮与 **pill 危险色**（`--wl-pill-danger-*`）对齐，避免沿用仅适合深色的硬编码前景色。
 - **类名**：**`.wl-bulk-action-bar`**、**`.wl-bulk-btn`**（**`--danger` / `--secondary` / `--ghost`**）、数量 **`.wl-bulk-action-bar__count`**、补充说明 **`.wl-bulk-action-bar__hint`**，定义见 **`global.css`**。
-- **行尾菜单打开时的行高亮**：主表 **`wl-table-row--menu-open`**（与 **`wl-row-sort-position-changed`** 并存时优先稳定菜单关联态），见 **`global.css`** 中 `.wl-table-body tr.wl-table-row` 相关规则。
+- **行尾菜单打开时的行高亮**：主表 **`wl-table-row--menu-open`** 在排序换位时保持菜单关联态，见 **`global.css`** 中 `.wl-table-body tr.wl-table-row` 相关规则。
 
 ## 相关记录
 

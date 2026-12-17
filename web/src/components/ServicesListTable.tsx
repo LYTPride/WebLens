@@ -16,6 +16,8 @@ import {
   secondaryExpandDataCellStyle,
   secondaryExpandTdBase,
 } from "./SecondaryExpandTable";
+import { ListAgeCell } from "./ListAge";
+import { ResourceTableBody, useRowActions } from "./ResourceTableBody";
 import { ResizableTh } from "./ResizableTh";
 import {
   isServiceSortableColumnKey,
@@ -32,7 +34,6 @@ import {
   type ServiceListRow,
 } from "../utils/serviceTable";
 import type { Pod } from "../api";
-import { formatAgeFromMetadata } from "../utils/k8sCreationTimestamp";
 import { CopyIcon } from "./icons/CopyIcon";
 import { ResourceJumpChip } from "./ResourceJumpChip";
 import { ResourceNameWithCopy } from "./ResourceNameWithCopy";
@@ -123,7 +124,6 @@ export type ServicesListTableProps = {
   diagnosticsByKey: Map<string, ServiceListDiagnostics>;
   endpointsByKey: Map<string, ServiceListRow>;
   pods: Pod[];
-  listAgeNow: number;
   effectiveClusterId: string | null;
   canWrite: boolean;
   menuOpenKey: string | null;
@@ -154,7 +154,6 @@ export function ServicesListTable({
   endpointsByKey,
   diagnosticsByKey,
   pods,
-  listAgeNow,
   effectiveClusterId,
   canWrite,
   menuOpenKey,
@@ -191,6 +190,10 @@ export function ServicesListTable({
     minWidthForKey: () => SECONDARY_EXPAND_MIN_COL_WIDTH,
   });
   const svcSubTd = secondaryExpandDataCellStyle(secondaryExpandTdBase);
+  const actions = useRowActions({
+    openDescribe, copyName, openEditTab, setActionConfirm, deleteServiceApi, onDeletedOne, jumpToPods,
+  });
+
   return (
     <table
       style={{
@@ -227,22 +230,31 @@ export function ServicesListTable({
           })}
         </tr>
       </thead>
-      <tbody className="wl-table-body">
-        {serviceLoading && sortedRows.length === 0 && (
-          <tr className="wl-table-row">
-            <td colSpan={10} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-              加载中…
-            </td>
-          </tr>
-        )}
-        {!serviceLoading && sortedRows.length === 0 && (
-          <tr className="wl-table-row">
-            <td colSpan={10} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-              暂无 Service
-            </td>
-          </tr>
-        )}
-        {sortedRows.map((raw) => {
+      <ResourceTableBody rows={sortedRows} sort={listSort}
+        inputs={(_row, key) => [
+          expandedKeys.has(key), menuOpenKey === key, rowBusyKey === key, endpointsByKey.get(key),
+          diagnosticsByKey.get(key), pods, effectiveClusterId, canWrite, servicePortExpandWidths,
+          beginResizeServicePortExpand, servicePortExpandTotalWidth, serviceEpExpandWidths,
+          beginResizeServiceEpExpand, serviceEpExpandTotalWidth,
+        ]}
+        placeholder={<>
+          {serviceLoading && sortedRows.length === 0 && (
+            <tr className="wl-table-row">
+              <td colSpan={10} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                加载中…
+              </td>
+            </tr>
+          )}
+          {!serviceLoading && sortedRows.length === 0 && (
+            <tr className="wl-table-row">
+              <td colSpan={10} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                暂无 Service
+              </td>
+            </tr>
+          )}
+        </>}
+      >
+        {(raw) => {
           const svc = raw;
           const menuKey = `${svc.metadata?.namespace ?? ""}/${svc.metadata?.name ?? ""}`;
           const expanded = expandedKeys.has(menuKey);
@@ -259,7 +271,6 @@ export function ServicesListTable({
             whiteSpace: "nowrap",
             maxWidth: 0,
           };
-          const age = formatAgeFromMetadata(svc.metadata as { creationTimestamp?: string }, listAgeNow);
           const ns = svc.metadata?.namespace ?? "";
           const sname = svc.metadata?.name ?? "";
           const stype = (svc as { spec?: { type?: string } }).spec?.type ?? "—";
@@ -311,7 +322,7 @@ export function ServicesListTable({
                         className="wl-table-hover-copy__truncate"
                         onClick={(e) => {
                           e.stopPropagation();
-                          openDescribe(svc);
+                          actions.current.openDescribe(svc);
                         }}
                         style={{
                           padding: 0,
@@ -330,7 +341,7 @@ export function ServicesListTable({
                       className="wl-table-hover-copy__btn"
                       onClick={(e) => {
                         e.stopPropagation();
-                        copyName(sname);
+                        actions.current.copyName(sname);
                       }}
                       title="复制 Service 名称"
                       aria-label={`复制 Service 名称：${sname}`}
@@ -400,9 +411,7 @@ export function ServicesListTable({
                     );
                   })()}
                 </td>
-                <td style={baseCell} title={age}>
-                  {age}
-                </td>
+                <ListAgeCell metadata={svc.metadata} style={baseCell} title />
                 <td style={{ ...tdStyle, overflow: "visible" }} onClick={(e) => e.stopPropagation()}>
                   <div style={{ position: "relative" }}>
                     <button
@@ -441,7 +450,7 @@ export function ServicesListTable({
                         disabled={rowBusy}
                         onClick={() => {
                           setMenuOpenKey(null);
-                          openEditTab(svc);
+                          actions.current.openEditTab(svc);
                         }}
                       >
                         <span style={{ marginRight: 8 }}>✎</span> {canWrite ? "Edit" : "View YAML"}
@@ -457,6 +466,7 @@ export function ServicesListTable({
                         onClick={() => {
                           setMenuOpenKey(null);
                           if (!effectiveClusterId) return;
+                          const { setActionConfirm, deleteServiceApi, onDeletedOne } = actions.current;
                           setActionConfirm({
                             title: "确认删除 1 个 Service？",
                             description: "删除后不可恢复。",
@@ -488,7 +498,7 @@ export function ServicesListTable({
                 </td>
               </tr>
               {expanded && (
-                <tr className="wl-table-row">
+                <tr data-detail="" className="wl-table-row">
                   <td
                     colSpan={10}
                     style={{
@@ -574,7 +584,7 @@ export function ServicesListTable({
                                 {canPod ? (
                                   <ResourceNameWithCopy
                                     name={er.podName}
-                                    onCopy={copyName}
+                                    onCopy={actions.current.copyName}
                                     fontSize={12}
                                     copyButtonTitle="复制 Pod 名称"
                                   />
@@ -590,7 +600,7 @@ export function ServicesListTable({
                                   <ResourceJumpChip
                                     label="Pods"
                                     compact
-                                    onClick={() => jumpToPods(er.podName, ns, er.podUid)}
+                                    onClick={() => actions.current.jumpToPods(er.podName, ns, er.podUid)}
                                     title="打开 Pods 列表并过滤"
                                   />
                                 ) : (
@@ -607,8 +617,8 @@ export function ServicesListTable({
               )}
             </Fragment>
           );
-        })}
-      </tbody>
+        }}
+      </ResourceTableBody>
     </table>
   );
 }
