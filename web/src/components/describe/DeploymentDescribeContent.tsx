@@ -112,6 +112,7 @@ function ResourceMap({ req, lim }: { req?: Record<string, string>; lim?: Record<
 export type DeploymentDescribeContentProps = {
   view: DeploymentDescribeView;
   events: K8sEvent[];
+  children: React.ReactNode;
   /** 与列表「存活时间」一致的可读时长 */
   ageLabel: string;
 };
@@ -122,10 +123,13 @@ export type DeploymentDescribeContentProps = {
 export const DeploymentDescribeContent: React.FC<DeploymentDescribeContentProps> = ({
   view,
   events,
+  children,
   ageLabel,
 }) => {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <DescribeEventsSection events={events} />
+      <div>{children}</div>
       <section>
         <h4 style={sectionTitle}>基本信息</h4>
         <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", lineHeight: 1.6 }}>
@@ -313,8 +317,6 @@ export const DeploymentDescribeContent: React.FC<DeploymentDescribeContentProps>
           </div>
         ))}
       </section>
-
-      <DescribeEventsSection events={events} />
     </div>
   );
 };

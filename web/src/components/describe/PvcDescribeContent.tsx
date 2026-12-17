@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import type { K8sEvent, Pod, PvcDescribeView } from "../../api";
+import { ResourceJumpChip } from "../ResourceJumpChip";
 import { DescribeEventsSection } from "./DescribeEventsSection";
 import { DescribePodReferencesTable } from "./DescribePodReferencesTable";
 import {
@@ -106,7 +107,7 @@ export function PvcDescribeContent({
 
   const statusText = view.isTerminating ? "Terminating" : view.statusPhase || "—";
   const mountingPods = podsUsingPvcClaim(pods, view.namespace, view.name);
-  const abnormalMountCount = mountingPods.filter(podIsHealthAbnormal).length;
+  const abnormalPods = mountingPods.filter(podIsHealthAbnormal);
   const scNoteRow: PvcListRow = {
     spec: {
       storageClassName:
@@ -119,6 +120,18 @@ export function PvcDescribeContent({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <DescribeEventsSection events={Array.isArray(events) ? events.filter(Boolean) : []} />
+      {onJumpPods && abnormalPods.length > 0 && (
+        <div className="wl-context">
+          <strong>使用此 PVC 的异常 Pod（{abnormalPods.length}）</strong>
+          <div className="wl-diagnostic-actions">
+            {abnormalPods.slice(0, 3).map(({ metadata }) => (
+              <ResourceJumpChip key={metadata.name} label={metadata.name} onClick={() => onJumpPods(metadata.name)} />
+            ))}
+          </div>
+          {abnormalPods.length > 3 && <div>其余见下方「关联资源」。</div>}
+        </div>
+      )}
       <section>
         <h4 style={sectionTitle}>基本信息</h4>
         <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", lineHeight: 1.6 }}>
@@ -170,19 +183,12 @@ export function PvcDescribeContent({
             当前列表范围内无同命名空间 Pod 挂载此卷；若实际有负载，请确认命名空间与列表作用域。
           </div>
         )}
-            {abnormalMountCount > 0 && (
-          <div style={{ fontSize: 12, color: "var(--wl-status-error-text)", marginBottom: 8 }}>
-            {abnormalMountCount} 个挂载 Pod 处于非「健康」或 Status 异常，可从下表跳转 Pods 排查。
-          </div>
-        )}
         {mountingPods.length === 0 ? (
           <div style={{ fontSize: 12, color: "var(--wl-text-muted)" }}>无关联 Pod</div>
         ) : (
           <DescribePodReferencesTable pods={mountingPods} onCopyName={onCopyName} onJumpPods={onJumpPods} />
         )}
       </section>
-
-      <DescribeEventsSection events={Array.isArray(events) ? events.filter(Boolean) : []} />
     </div>
   );
 }

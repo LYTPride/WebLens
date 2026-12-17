@@ -119,6 +119,7 @@ function healthBadgeStyle(label: string): React.CSSProperties {
 export type StatefulSetDescribeContentProps = {
   view: StatefulSetDescribeView;
   events: K8sEvent[];
+  children: React.ReactNode;
   ageLabel: string;
   childPods: Pod[];
   stsName: string;
@@ -130,6 +131,7 @@ export type StatefulSetDescribeContentProps = {
 export const StatefulSetDescribeContent: React.FC<StatefulSetDescribeContentProps> = ({
   view,
   events,
+  children,
   ageLabel,
   childPods,
   stsName,
@@ -140,6 +142,8 @@ export const StatefulSetDescribeContent: React.FC<StatefulSetDescribeContentProp
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <DescribeEventsSection events={events ?? []} />
+      <div>{children}</div>
       <section>
         <h4 style={sectionTitle}>基本信息</h4>
         <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", lineHeight: 1.6 }}>
@@ -332,8 +336,6 @@ export const StatefulSetDescribeContent: React.FC<StatefulSetDescribeContentProp
           {view.podManagementPolicy && <div>PodManagementPolicy：{view.podManagementPolicy}</div>}
         </div>
       </section>
-
-      <DescribeEventsSection events={events ?? []} />
     </div>
   );
 };

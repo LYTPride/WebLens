@@ -239,13 +239,13 @@ func RegisterIngressRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		ctx := c.Request.Context()
 		ing, err := client.NetworkingV1().Ingresses(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		view := buildIngressDescribeView(ing)
@@ -262,18 +262,18 @@ func RegisterIngressRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		ing, err := client.NetworkingV1().Ingresses(ns).Get(c.Request.Context(), name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		ing.ManagedFields = nil
 		raw, err := yaml.Marshal(ing)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.Data(http.StatusOK, "text/yaml; charset=utf-8", raw)
@@ -283,22 +283,22 @@ func RegisterIngressRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		body, err := c.GetRawData()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		var ing networkingv1.Ingress
 		if err := yaml.Unmarshal(body, &ing); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid YAML: " + err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "invalid YAML: " + err.Error()})
 			return
 		}
 		existing, err := client.NetworkingV1().Ingresses(ns).Get(c.Request.Context(), name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		ing.Namespace = ns
@@ -306,7 +306,7 @@ func RegisterIngressRoutes(r *gin.Engine, reg *cluster.Registry) {
 		ing.ResourceVersion = existing.ResourceVersion
 		updated, err := client.NetworkingV1().Ingresses(ns).Update(c.Request.Context(), &ing, metav1.UpdateOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		invalidateIngressListCache(id, ns)
@@ -317,12 +317,12 @@ func RegisterIngressRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		err := client.NetworkingV1().Ingresses(ns).Delete(c.Request.Context(), name, metav1.DeleteOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		invalidateIngressListCache(id, ns)

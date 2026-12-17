@@ -109,6 +109,20 @@ export function NodeDescribeContent({ view, events, ageLabel, pods }: NodeDescri
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div
+        style={
+          events.length > 0
+            ? {
+                padding: 12,
+                borderRadius: 8,
+                backgroundColor: "var(--wl-event-warning-bg)",
+                border: "1px solid var(--wl-event-warning-border)",
+              }
+            : undefined
+        }
+      >
+        <DescribeEventsSection events={Array.isArray(events) ? events.filter(Boolean) : []} />
+      </div>
       <section>
         <h4 style={sectionTitle}>基本信息</h4>
         <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", lineHeight: 1.6 }}>
@@ -226,21 +240,6 @@ export function NodeDescribeContent({ view, events, ageLabel, pods }: NodeDescri
           </div>
         </div>
       </section>
-
-      <div
-        style={
-          events.length > 0
-            ? {
-                padding: 12,
-                borderRadius: 8,
-                backgroundColor: "var(--wl-event-warning-bg)",
-                border: "1px solid var(--wl-event-warning-border)",
-              }
-            : undefined
-        }
-      >
-        <DescribeEventsSection events={Array.isArray(events) ? events.filter(Boolean) : []} />
-      </div>
     </div>
   );
 }

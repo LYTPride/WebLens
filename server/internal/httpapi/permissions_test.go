@@ -170,3 +170,31 @@ func TestAuditFailureIsVisibleAndRedacted(t *testing.T) {
 		t.Fatal("audit alert exposed sensitive data")
 	}
 }
+
+func TestResourceOperationMatrix(t *testing.T) {
+	for _, tt := range []struct {
+		method, path string
+		capability   auth.Capability
+		action       string
+		reason       bool
+	}{
+		{"GET", "pods", auth.CapabilityResourceRead, "", false},
+		{"GET", "pods/ns/p/logs", auth.CapabilityPodLogs, "", false},
+		{"GET", "pods/ns/p/exec", auth.CapabilityPodExec, "pod.exec", false},
+		{"GET", "pods/ns/p/files/list", auth.CapabilityFileRead, "", false},
+		{"POST", "pods/ns/p/files/upload", auth.CapabilityFileWrite, "file.write", false},
+		{"GET", "secrets/ns/s/keys", auth.CapabilityResourceWrite, "", false},
+		{"POST", "configmaps/export", auth.CapabilityResourceRead, "", false},
+		{"POST", "pods/batch-delete", auth.CapabilityResourceWrite, "resource.delete", true},
+		{"PUT", "deployments/ns/d", auth.CapabilityResourceWrite, "resource.write", true},
+		{"PATCH", "deployments/ns/d/scale", auth.CapabilityResourceWrite, "resource.scale", true},
+		{"POST", "deployments/ns/d/restart", auth.CapabilityResourceWrite, "resource.restart", true},
+		{"DELETE", "secrets/ns/s", auth.CapabilityResourceWrite, "resource.delete", true},
+	} {
+		c := permissionTestContext(tt.method, "/api/clusters/c1/"+tt.path)
+		action := auditActionForRequest(c)
+		if requiredCapabilityForRequest(c) != tt.capability || action != tt.action || auditActionRequiresOperationLog(action) != tt.reason {
+			t.Errorf("%s %s: capability=%s action=%s reason=%v", tt.method, tt.path, requiredCapabilityForRequest(c), action, auditActionRequiresOperationLog(action))
+		}
+	}
+}

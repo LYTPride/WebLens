@@ -34,12 +34,12 @@ func registerExecRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.Store)
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -68,7 +68,7 @@ func registerExecRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.Store)
 
 		exec, err := remotecommand.NewSPDYExecutor(restCfg, "POST", req.URL())
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 

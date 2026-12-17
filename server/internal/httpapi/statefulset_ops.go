@@ -118,13 +118,13 @@ func RegisterStatefulSetRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		ctx := c.Request.Context()
 		sts, err := client.AppsV1().StatefulSets(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		view := buildStatefulSetDescribeView(sts)
@@ -141,18 +141,18 @@ func RegisterStatefulSetRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		sts, err := client.AppsV1().StatefulSets(ns).Get(c.Request.Context(), name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		sts.ManagedFields = nil
 		raw, err := yaml.Marshal(sts)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.Data(http.StatusOK, "text/yaml; charset=utf-8", raw)
@@ -162,22 +162,22 @@ func RegisterStatefulSetRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		body, err := c.GetRawData()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		var sts appsv1.StatefulSet
 		if err := yaml.Unmarshal(body, &sts); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid YAML: " + err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "invalid YAML: " + err.Error()})
 			return
 		}
 		existing, err := client.AppsV1().StatefulSets(ns).Get(c.Request.Context(), name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		sts.Namespace = ns
@@ -185,7 +185,7 @@ func RegisterStatefulSetRoutes(r *gin.Engine, reg *cluster.Registry) {
 		sts.ResourceVersion = existing.ResourceVersion
 		updated, err := client.AppsV1().StatefulSets(ns).Update(c.Request.Context(), &sts, metav1.UpdateOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		invalidateStatefulSetListCache(id, ns)
@@ -199,33 +199,33 @@ func RegisterStatefulSetRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		var req scaleReq
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		if req.Replicas < 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "replicas must be >= 0"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "replicas must be >= 0"})
 			return
 		}
 		ctx := c.Request.Context()
 		scale, err := client.AppsV1().StatefulSets(ns).GetScale(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		scale.Spec.Replicas = req.Replicas
 		_, err = client.AppsV1().StatefulSets(ns).UpdateScale(ctx, name, scale, metav1.UpdateOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		sts, err := client.AppsV1().StatefulSets(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		invalidateStatefulSetListCache(id, ns)
@@ -236,13 +236,13 @@ func RegisterStatefulSetRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		ctx := c.Request.Context()
 		sts, err := client.AppsV1().StatefulSets(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		if sts.Spec.Template.Annotations == nil {
@@ -251,7 +251,7 @@ func RegisterStatefulSetRoutes(r *gin.Engine, reg *cluster.Registry) {
 		sts.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"] = time.Now().Format(time.RFC3339)
 		updated, err := client.AppsV1().StatefulSets(ns).Update(ctx, sts, metav1.UpdateOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		invalidateStatefulSetListCache(id, ns)
@@ -262,12 +262,12 @@ func RegisterStatefulSetRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		err := client.AppsV1().StatefulSets(ns).Delete(c.Request.Context(), name, metav1.DeleteOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		invalidateStatefulSetListCache(id, ns)

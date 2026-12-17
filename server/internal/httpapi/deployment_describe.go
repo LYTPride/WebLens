@@ -318,7 +318,7 @@ func registerDeploymentDescribeRoute(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -331,7 +331,7 @@ func registerDeploymentDescribeRoute(r *gin.Engine, reg *cluster.Registry) {
 		ctx := c.Request.Context()
 		dep, err := client.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 

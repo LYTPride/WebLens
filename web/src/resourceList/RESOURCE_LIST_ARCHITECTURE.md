@@ -12,7 +12,7 @@ raw cache    ──►  derive（Status / 健康 / 排序键等）──► filt
 
 - **raw cache**：当前 `cluster + namespace + applyRevision` 下某资源类型的对象数组；存 **apiserver 形状**（Pods 列表与 watch 均由后端对齐 `PodWithHealth`，避免 health 漂移）。
 - **watch**：增量源；事件到达后应 **立即** 调用 `applyPodWatchEvent` / `applyK8sNamespacedWatchEvent` 写入 raw cache，**不**经过 TTL 阻塞。
-- **作用域内跳过重复 list**：用 ref 记录「该作用域下最近一次成功 list 的 scopeKey + refresh nonce」，**切页复用内存**；仅在首次进入、应用新作用域、手动刷新、nonce 变化时 HTTP list。
+- **作用域内复用**：常规命名空间列表用最近一次成功加载的 scope 和 nonce 判断是否可先展示缓存。恢复订阅时用快照补齐缺口。
 - **派生**：如 Pod 表格 Status 用 `getPodStatusInfo(pod)`；健康提示用 `pod.healthLabel`（由后端 list/watch 计算）；**勿**把仅展示用的字符串当作唯一缓存字段。
 - **列表主标题（UI）**：`App.tsx` 中为 **`viewTitle[currentView] · namespace / 过滤后条数`**，**不**在标题中重复集群 ID / 作用域括号（与页面上方「集群与命名空间 · 当前：…」分工，避免长 ID 挤占横向空间）。
 
@@ -29,10 +29,10 @@ raw cache    ──►  derive（Status / 健康 / 排序键等）──► filt
 | 服务端逻辑 now（锚点 + 单调推进） | `web/src/utils/serverClock.ts` |
 | Age 展示 / 排序用时间差 | `web/src/utils/k8sCreationTimestamp.ts` |
 | 统一 1s tick（驱动重算，配合 server now） | `web/src/hooks/useNowTick.ts` |
-| 作用域、list 跳过、watch 挂载、时钟校准、缺口补齐编排 | `web/src/pages/App.tsx`（各资源 `useEffect`） |
+| 作用域、刷新、订阅与补齐 | `web/src/resourceList/useResourceList.ts`，特殊资源由 App 和 useSecretsList 管理 |
 | Pod Status 派生 | `web/src/utils/podTableStatus.ts` |
 | 排序比较 | `web/src/utils/resourceListSort.ts`（含 **Events**：`compareEventsDefaultTriage` / `compareEventsForSort`） |
-| Pod watch 带健康字段 | `server/internal/httpapi/resources.go` → `watchPodsStream` + `PodWithHealth` |
+| Pod watch 带健康字段 | `server/internal/httpapi/pods.go` → `watchPodsStream` + `PodWithHealth` |
 | HTTP list 极短软缓存（非 watch） | `server/internal/httpapi/resources.go` → `listCache` / `listTTL`（约 1s，仅合并并发 list） |
 
 ## 后续新资源（Services、DaemonSets、Jobs…）接入清单
@@ -40,11 +40,11 @@ raw cache    ──►  derive（Status / 健康 / 排序键等）──► filt
 1. **后端**：为该资源提供 `GET .../items` 与 `.../watch`；watch 使用与现有一致的 JSON 行协议；**勿**对 watch 响应做 list 同款 TTL 缓存。
 2. **前端 API**：在 `resourcePath` / `ResourceKind` 中注册；必要时增加类型。
 3. **状态**：为资源单独 `useState<YourItem[]>([])`，key 语义为 `cluster + namespace + resourceType`（与现有 `deploymentItems` / `statefulsetItems` 一致）。
-4. **list**：在 `listScopeKey` 与 **refresh nonce** 变化时 `fetchResourceList`；成功后用 ref 记录 `{ scope, nonce }`，切回视图时跳过重复请求。
+4. 常规命名空间列表接入 `useResourceList`，传入资源类型、刷新 nonce、手动刷新标志和对应状态更新函数。
 5. **watch**：`watchResourceList` + `applyK8sNamespacedWatchEvent`（若对象以 uid 为准则仿 `applyPodWatchEvent` 另写一小函数）。
 6. **onError**：可兜底 `fetchResourceList`；**不**停止重连（客户端已实现断线重连）。
 7. **UI**：表格列在 `useMemo`/渲染中从 **raw** 派生；搜索/排序/多选与 raw 解耦。
-8. **多 watch ref**：若与 Pods / Deployments 并行，**勿**共用同一 `cancelRef` 互相取消；参考当前 Pods 使用 `podsWatchCancelRef`、其它资源用 `resourceWatchCancelRef` 且避免在无关视图清理对方。
+8. **并行订阅**：每个订阅持有独立取消函数。辅助资源按对应页面需要订阅，退出页面时清理。
 
 ## 反模式（禁止）
 
@@ -85,12 +85,12 @@ raw cache    ──►  derive（Status / 健康 / 排序键等）──► filt
 
 ## Watch 缺口与 list 合并补齐（非轮询主路径）
 
-Watch 在断线、切页、页面隐藏恢复等场景可能出现 **短时漏事件**；应用 **不改写 watch 主链路** 的前提下，用 **节流后的 HTTP list 合并进现有 raw state** 做补丁。
+切页、重连或恢复可见性时可能漏事件。Deployments、StatefulSets、Ingresses、Services、PVC、ConfigMaps 和 Events 使用独立请求控制器。同一加载期间合并补齐请求，Watch 仍即时生效。按 namespace/name 保留在途对象的最后一次变化并在快照到达时重放。旧请求取消后不再写入数据或同步状态。
 
 | 职责 | 位置 |
 |------|------|
 | 连接建立回调（含重连） | `web/src/api.ts` → `watchPods` / `watchResourceList` 可选 `onConnectionEstablished` |
 | 合并策略（单 ns / 全 ns、以 list 为准补齐漏 ADDED） | `web/src/resourceList/mergeListSnapshot.ts` |
-| 编排：重连后 / 可见性恢复后触发 | `web/src/pages/App.tsx`（如 `runPodsWatchGapFill`、`runEventsWatchGapFill` 等，带最小间隔节流） |
+| 重连及恢复可见性 | 常规资源见 useResourceList，Pods 和 Nodes 保留各自补齐与节流逻辑 |
 
 原则：**watch 仍为实时主源**；list 仅用于 **补洞与手动刷新**，合并时保持 apiserver 对象字段为准，与 `watchEventReducer` 的语义一致。

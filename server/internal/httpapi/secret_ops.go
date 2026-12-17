@@ -62,7 +62,7 @@ func summarizeSecret(secret *corev1.Secret) secretSummary {
 }
 
 func writeSecretError(c *gin.Context, status int, message string) {
-	c.JSON(status, gin.H{"error": message})
+	writeAPIError(c, status, gin.H{"error": message})
 }
 
 // Kubernetes validation and admission errors can quote submitted values.

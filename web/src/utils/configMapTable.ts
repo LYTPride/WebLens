@@ -153,53 +153,34 @@ export function deriveConfigMapKeyRows(cm: Pick<ConfigMap, "data" | "binaryData"
   return rows.sort((a, b) => a.key.localeCompare(b.key, undefined, { sensitivity: "base", numeric: true }));
 }
 
-function addPodContainerRefs(
-  refs: ConfigMapReference[],
-  pod: Pod,
-  cmNamespace: string,
-  cmName: string,
-  containers: NonNullable<Pod["spec"]>["containers"],
-): void {
-  for (const container of containers ?? []) {
-    for (const envFrom of container.envFrom ?? []) {
-      if (envFrom.configMapRef?.name === cmName) {
-        refs.push({ kind: "Pod", namespace: cmNamespace, name: pod.metadata.name, uid: pod.metadata.uid, method: "envFrom", containerName: container.name });
-      }
+export function indexConfigMapReferences(pods: Pod[]) {
+  const byKey = new Map<string, ConfigMapReference[]>();
+  for (const pod of pods) {
+    const { namespace, name, uid } = pod.metadata;
+    const add = (cm: string | undefined, detail: Pick<ConfigMapReference, "method" | "containerName" | "volumeName" | "keyName">) => {
+      if (!cm) return;
+      const key = configMapKey(namespace, cm);
+      const refs = byKey.get(key) ?? [];
+      refs.push({ kind: "Pod", namespace, name, uid, ...detail });
+      byKey.set(key, refs);
+    };
+    for (const volume of pod.spec?.volumes ?? []) {
+      add(volume.configMap?.name, { method: "volume", volumeName: volume.name });
     }
-    for (const env of container.env ?? []) {
-      const ref = env.valueFrom?.configMapKeyRef;
-      if (ref?.name === cmName) {
-        refs.push({
-          kind: "Pod",
-          namespace: cmNamespace,
-          name: pod.metadata.name, uid: pod.metadata.uid,
-          method: "env",
-          containerName: container.name,
-          keyName: ref.key,
-        });
+    for (const container of [...(pod.spec?.containers ?? []), ...(pod.spec?.initContainers ?? [])]) {
+      for (const env of container.envFrom ?? []) {
+        add(env.configMapRef?.name, { method: "envFrom", containerName: container.name });
+      }
+      for (const env of container.env ?? []) {
+        const ref = env.valueFrom?.configMapKeyRef;
+        add(ref?.name, { method: "env", containerName: container.name, keyName: ref?.key });
       }
     }
   }
+  return byKey;
 }
 
-export function deriveConfigMapReferences(pods: Pod[], cmNamespace: string, cmName: string): ConfigMapReferenceSummary {
-  const references: ConfigMapReference[] = [];
-  for (const pod of pods) {
-    if (pod.metadata.namespace !== cmNamespace) continue;
-    for (const volume of pod.spec?.volumes ?? []) {
-      if (volume.configMap?.name === cmName) {
-        references.push({
-          kind: "Pod",
-          namespace: cmNamespace,
-          name: pod.metadata.name, uid: pod.metadata.uid,
-          method: "volume",
-          volumeName: volume.name,
-        });
-      }
-    }
-    addPodContainerRefs(references, pod, cmNamespace, cmName, pod.spec?.containers);
-    addPodContainerRefs(references, pod, cmNamespace, cmName, pod.spec?.initContainers);
-  }
+export function summarizeConfigMapReferences(references: ConfigMapReference[] = []): ConfigMapReferenceSummary {
   const podNames = new Set(references.filter((r) => r.kind === "Pod").map((r) => r.name));
   return {
     pods: podNames.size,
@@ -211,6 +192,10 @@ export function deriveConfigMapReferences(pods: Pod[], cmNamespace: string, cmNa
     totalReferences: references.length,
     references,
   };
+}
+
+export function deriveConfigMapReferences(pods: Pod[], namespace: string, name: string): ConfigMapReferenceSummary {
+  return summarizeConfigMapReferences(indexConfigMapReferences(pods).get(configMapKey(namespace, name)));
 }
 
 export function formatConfigMapReferenceSummary(summary: ConfigMapReferenceSummary): string {

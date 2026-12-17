@@ -5,7 +5,7 @@ import { Z_INDEX } from "../constants/zLayers";
 
 export interface ResizableThProps {
   label: React.ReactNode;
-  sort?: { direction: SortDirection | null; onChange: (direction: SortDirection) => void };
+  sort?: { initialDirection?: SortDirection; direction: SortDirection | null; onChange: (direction: SortDirection) => void };
   width: number;
   /** 表头基础样式（与页面 th 一致） */
   thBase: React.CSSProperties;
@@ -52,7 +52,7 @@ export const ResizableTh: React.FC<ResizableThProps> = ({
       <Content
         type={sort ? "button" : undefined}
         className={sort ? "wl-sort-header wl-btn--no-hover-overlay" : undefined}
-        onClick={sort ? () => sort.onChange(sort.direction === "asc" ? "desc" : "asc") : undefined}
+        onClick={sort ? () => sort.onChange(sort.direction === null ? sort.initialDirection ?? "asc" : sort.direction === "asc" ? "desc" : "asc") : undefined}
         style={{
           display: "flex",
           alignItems: "center",

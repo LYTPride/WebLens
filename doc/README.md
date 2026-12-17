@@ -27,6 +27,7 @@
 ## 开发文档（dev）
 
 - [架构设计](./dev/architecture.md)
+- [企业版升级、SQLite 一致性备份与回滚演练](./dev/upgrade-rollback.md)
 - [Permissions V2 实现说明](./dev/permissions-v2.md)（平台角色、作用域角色、分组授权、后端拦截与审计）
 - [主题与顶栏 / 侧栏 UI](./dev/theme-ui.md)（`ThemeProvider`、`tokens.css`、顶栏 icon 区、侧栏轨道与 `V1_HIDDEN_VIEWS`）
 - [资源列表数据流（list / watch / 缓存）](./dev/resource-list-dataflow.md)（规范正文见仓库 [`web/src/resourceList/RESOURCE_LIST_ARCHITECTURE.md`](../web/src/resourceList/RESOURCE_LIST_ARCHITECTURE.md)，含 **serverTimeMs**、Age、Watch 缺口 list 合并）
