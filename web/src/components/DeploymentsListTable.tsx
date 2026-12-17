@@ -1,6 +1,8 @@
 import { deploymentOperation, type Operation } from "../utils/operationProgress";
 import React from "react";
 import { restartDeployment, deleteDeployment } from "../api";
+import { ListAgeCell } from "./ListAge";
+import { ResourceTableBody, useRowActions } from "./ResourceTableBody";
 import { ResizableTh } from "./ResizableTh";
 import { SelectionHeaderCell } from "./SelectionHeaderCell";
 import {
@@ -10,7 +12,6 @@ import {
 } from "../utils/resourceListSort";
 import { DropdownMenuPortal } from "./DropdownMenuPortal";
 import { type AuditedActionConfirmRequest } from "./AuditReasonDialog";
-import { formatAgeFromMetadata } from "../utils/k8sCreationTimestamp";
 import { trackUsage } from "../utils/usageAnalytics";
 import { CopyIcon } from "./icons/CopyIcon";
 
@@ -24,7 +25,6 @@ import {
   tdStyle,
   K8sItem,
   DeploymentRow,
-  deploymentTableSortRowId,
 } from "../resourceList/tableDefinitions";
 function deploymentPodsColumn(d: DeploymentRow): string {
   const desired = typeof d.spec?.replicas === "number" ? d.spec!.replicas! : 0;
@@ -112,8 +112,6 @@ interface Props {
   deploymentItems: K8sItem[];
   deploymentMenuOpenKey: string | null;
   deploymentRowBusyKey: string | null;
-  listAgeNow: number;
-  deploymentsSortMoveHighlight: Set<string>;
   selectedDeploymentKeys: Set<string>;
   openDescribeForDeployment: (d: DeploymentRow) => void;
   copyName: (value: string) => void;
@@ -139,13 +137,18 @@ export function DeploymentsListTable({
   deployTableTotalWidth, deployColumnWidths, canResourceWrite, deployTableHeaderSelectRef,
   sortedDeployments, setSelectedDeploymentKeys, deploymentsListSort, setDeploymentsListSort,
   beginResizeDeploy, deploymentLoading, deploymentItems, deploymentMenuOpenKey,
-  deploymentRowBusyKey, listAgeNow, deploymentsSortMoveHighlight, selectedDeploymentKeys,
+  deploymentRowBusyKey, selectedDeploymentKeys,
   openDescribeForDeployment, copyName, deploymentMenuTriggerRef, effectiveClusterId,
   setDeploymentMenuOpenKey, menuItemStyleForDropdown, setConfirmZero, setDeployScaleInput,
   setDeployScaleModal, openAuditedActionConfirm, setDeploymentRowBusyKey, trackOperation,
   usageScopeFields, isCurrentScope, setDeploymentItems, setToastMessage, setError,
   openEditDeploymentTab,
 }: Props) {
+  const actions = useRowActions({
+    openDescribeForDeployment, copyName, openAuditedActionConfirm, trackOperation, usageScopeFields,
+    isCurrentScope, openEditDeploymentTab,
+  });
+
   return (
     <>
       <table
@@ -212,25 +215,31 @@ export function DeploymentsListTable({
             ))}
           </tr>
         </thead>
-        <tbody className="wl-table-body">
-          {deploymentLoading && deploymentItems.length === 0 && (
-            <tr className="wl-table-row">
-              <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                加载中…
-              </td>
-            </tr>
-          )}
-          {!deploymentLoading && sortedDeployments.length === 0 && (
-            <tr className="wl-table-row">
-              <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                暂无 Deployment
-              </td>
-            </tr>
-          )}
-          {sortedDeployments.map((raw) => {
+        <ResourceTableBody rows={sortedDeployments} sort={deploymentsListSort}
+          inputs={(_row, key) => [
+            deploymentMenuOpenKey === key, deploymentRowBusyKey === key, canResourceWrite,
+            selectedDeploymentKeys.has(key), effectiveClusterId,
+          ]}
+          placeholder={<>
+            {deploymentLoading && deploymentItems.length === 0 && (
+              <tr className="wl-table-row">
+                <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                  加载中…
+                </td>
+              </tr>
+            )}
+            {!deploymentLoading && sortedDeployments.length === 0 && (
+              <tr className="wl-table-row">
+                <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                  暂无 Deployment
+                </td>
+              </tr>
+            )}
+          </>}
+        >
+          {(raw) => {
             const d = raw as DeploymentRow;
             const menuKey = `${d.metadata.namespace ?? ""}/${d.metadata.name}`;
-            const deploySortRowId = deploymentTableSortRowId(d);
             const isMenuOpen = deploymentMenuOpenKey === menuKey;
             const rowBusy = deploymentRowBusyKey === menuKey;
             const baseCell: React.CSSProperties = {
@@ -240,18 +249,13 @@ export function DeploymentsListTable({
               whiteSpace: "nowrap",
               maxWidth: 0,
             };
-            const age = formatAgeFromMetadata(d.metadata, listAgeNow);
             const ns = d.metadata.namespace ?? "";
             const dname = d.metadata.name;
             const deployRowSelectKey = nsNameRowKey(ns, dname);
             return (
               <tr
                 key={(d.metadata.uid as string) || menuKey}
-                className={`wl-table-row${
-                  deploymentsSortMoveHighlight.has(deploySortRowId)
-                    ? " wl-row-sort-position-changed"
-                    : ""
-                }${isMenuOpen ? " wl-table-row--menu-open" : ""}`}
+                className={`wl-table-row${isMenuOpen ? " wl-table-row--menu-open" : ""}`}
               >
                 <td
                   style={{ ...tdStyle, width: LIST_SELECT_COL_WIDTH, textAlign: "center" }}
@@ -281,7 +285,7 @@ export function DeploymentsListTable({
                       <button
                         type="button"
                         className="wl-table-hover-copy__truncate"
-                        onClick={() => openDescribeForDeployment(d)}
+                        onClick={() => actions.current.openDescribeForDeployment(d)}
                         style={{
                           padding: 0,
                           margin: 0,
@@ -297,7 +301,7 @@ export function DeploymentsListTable({
                     <button
                       type="button"
                       className="wl-table-hover-copy__btn"
-                      onClick={() => copyName(d.metadata.name)}
+                      onClick={() => actions.current.copyName(d.metadata.name)}
                       title="复制 Deployment 名称"
                       aria-label={`复制 Deployment 名称：${d.metadata.name}`}
                     >
@@ -314,9 +318,7 @@ export function DeploymentsListTable({
                 <td style={baseCell} title={deploymentReplicasColumn(d)}>
                   {deploymentReplicasColumn(d)}
                 </td>
-                <td style={baseCell} title={age}>
-                  {age}
-                </td>
+                <ListAgeCell metadata={d.metadata} style={baseCell} title />
                 <td style={{ ...tdStyle, overflow: "hidden" }}>
                   <DeploymentConditionsCell d={d} />
                 </td>
@@ -389,6 +391,7 @@ export function DeploymentsListTable({
                         onClick={() => {
                           setDeploymentMenuOpenKey(null);
                           if (!effectiveClusterId) return;
+                          const { openAuditedActionConfirm, trackOperation, isCurrentScope, usageScopeFields } = actions.current;
                           openAuditedActionConfirm({
                             title: "确认重启 1 个 Deployment？",
                             description: "将触发滚动更新，Pod 会按策略逐步重建。",
@@ -427,7 +430,7 @@ export function DeploymentsListTable({
                         className="wl-menu-item"
                         style={menuItemStyleForDropdown}
                         disabled={rowBusy}
-                        onClick={() => openEditDeploymentTab(d)}
+                        onClick={() => actions.current.openEditDeploymentTab(d)}
                       >
                         <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
                       </button>
@@ -442,6 +445,7 @@ export function DeploymentsListTable({
                         onClick={() => {
                           setDeploymentMenuOpenKey(null);
                           if (!effectiveClusterId) return;
+                          const { openAuditedActionConfirm, usageScopeFields } = actions.current;
                           openAuditedActionConfirm({
                             title: "确认删除 1 个 Deployment？",
                             description: "删除后不可恢复。",
@@ -488,8 +492,8 @@ export function DeploymentsListTable({
                 </td>
               </tr>
             );
-          })}
-        </tbody>
+          }}
+        </ResourceTableBody>
       </table>
     </>
   );

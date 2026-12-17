@@ -43,8 +43,9 @@ try {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now())))));
     const start = await frame();
     await page.locator(".wl-scope-apply").click();
-    const rows = page.locator("main tbody tr");
-    await rows.nth(size - 1).waitFor({ state: "attached" });
+    const rows = page.locator("main .wl-resource-table-body > tr.wl-table-row");
+    await rows.first().getByText("retry-0", { exact: true }).waitFor();
+    await page.waitForFunction(n => document.querySelector("main h3")?.textContent.includes(n), String(size));
     const listed = await frame();
     await page.evaluate(object => {
       window.events.enqueue(new TextEncoder().encode(JSON.stringify({ type: "MODIFIED", object }) + "\n"));
@@ -53,7 +54,9 @@ try {
     const updated = await frame();
     await page.locator("main th[aria-sort]").first().click();
     const sorted = await frame();
-    await rows.last().scrollIntoViewIfNeeded();
+    const pane = page.locator("main .wl-resource-table-body").locator("../..");
+    await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await page.waitForFunction(() => !document.querySelector(".wl-resource-table-body > tr[data-spacer]:last-child"));
     const scrolled = await frame();
     await page.getByPlaceholder(/按 Reason/).fill("changed");
     await page.waitForFunction(() => document.querySelectorAll("main tbody tr").length === 1);

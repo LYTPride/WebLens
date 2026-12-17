@@ -349,7 +349,10 @@ th.wl-table-select-th input[type="checkbox"] {
   accent-color: var(--wl-checkbox-accent);
 }
 
-/* 列表行悬停（Pods / Deployments 共用） */
+/* 列表行悬停和排序位移 */
+.wl-resource-table-body > tr.wl-table-row {
+  background-color: var(--wl-bg-table);
+}
 .wl-table-body tr.wl-table-row {
   transition: background-color 0.12s ease;
 }
@@ -357,48 +360,19 @@ th.wl-table-select-th input[type="checkbox"] {
   background-color: var(--wl-bg-row-hover);
 }
 
+/* 行交互优先于 Web Animations 的排序高亮。 */
+.wl-resource-table-body > tr.wl-table-row:hover {
+  background-color: var(--wl-bg-row-hover) !important;
+  box-shadow: none !important;
+}
+
 /*
  * 行尾三点菜单展开时：鼠标移出行仍保持与 hover 同级的底色，并以左侧轻量 sky 线表示「当前菜单关联行」
  * （非永久选中；关闭菜单或点选菜单项后由业务清空 menuOpenKey，此类名即移除）
  */
 .wl-table-body tr.wl-table-row.wl-table-row--menu-open {
-  background-color: var(--wl-bg-row-hover);
-  box-shadow: inset 2px 0 0 0 color-mix(in srgb, var(--wl-accent-sky) 45%, transparent);
-}
-.wl-table-body tr.wl-table-row.wl-row-sort-position-changed.wl-table-row--menu-open {
-  animation: none;
-  background-color: var(--wl-bg-row-hover);
-  box-shadow: inset 2px 0 0 0 color-mix(in srgb, var(--wl-accent-sky) 45%, transparent);
-}
-.wl-table-body tr.wl-table-row.wl-row-sort-position-changed.wl-table-row--menu-open:hover {
-  background-color: var(--wl-bg-row-hover);
-  box-shadow: inset 2px 0 0 0 color-mix(in srgb, var(--wl-accent-sky) 45%, transparent);
-}
-
-/* 排序启用且 watch 导致该行在排序结果中 index 变化时的短暂提示（与 hover 错开，hover 优先） */
-@keyframes wl-row-sort-move-pulse {
-  0% {
-    box-shadow: inset 0 0 0 0 transparent;
-    background-color: transparent;
-  }
-  20% {
-    box-shadow: inset 3px 0 0 0 var(--wl-sort-pulse-line);
-    background-color: var(--wl-sort-pulse-bg);
-  }
-  100% {
-    box-shadow: inset 3px 0 0 0 transparent;
-    background-color: transparent;
-  }
-}
-
-.wl-table-body tr.wl-table-row.wl-row-sort-position-changed {
-  animation: wl-row-sort-move-pulse 1.5s ease-out forwards;
-}
-
-.wl-table-body tr.wl-table-row.wl-row-sort-position-changed:hover {
-  animation: none;
-  box-shadow: none;
-  background-color: var(--wl-sort-pulse-row-hover);
+  background-color: var(--wl-bg-row-hover) !important;
+  box-shadow: inset 2px 0 0 0 color-mix(in srgb, var(--wl-accent-sky) 45%, transparent) !important;
 }
 
 /* Shell 右侧文件管理：首次自动展开时标题区轻量引导（约 1.5s 淡入淡出，不闪烁） */
@@ -938,6 +912,26 @@ th.wl-table-select-th input[type="checkbox"] {
   display: inline-flex;
   color: var(--wl-text-muted);
   transition: color 0.18s ease, filter 0.18s ease, transform 0.18s ease;
+}
+
+.wl-motion-toggle circle,
+.wl-motion-trails,
+.wl-motion-slash {
+  transition: transform 0.22s ease, opacity 0.18s ease, stroke-dashoffset 0.22s ease;
+}
+.wl-motion-slash {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+}
+.wl-motion-toggle[data-reduced="true"] .wl-motion-slash {
+  stroke-dashoffset: 0;
+}
+.wl-motion-toggle[data-reduced="true"] circle {
+  transform: translateX(-4px);
+}
+.wl-motion-toggle[data-reduced="true"] .wl-motion-trails {
+  opacity: 0;
+  transform: translateX(-3px);
 }
 
 .wl-header-settings-action__icon--shield {

@@ -1,5 +1,7 @@
 import React, { useRef } from "react";
 import type { AuditedActionConfirmRequest } from "./AuditReasonDialog";
+import { ListAgeCell } from "./ListAge";
+import { ResourceTableBody, useRowActions } from "./ResourceTableBody";
 import { ResizableTh } from "./ResizableTh";
 import {
   isPvcSortableColumnKey,
@@ -18,7 +20,6 @@ import {
   type PvcListRow,
 } from "../utils/pvcTable";
 import type { Pod } from "../api";
-import { formatAgeFromMetadata } from "../utils/k8sCreationTimestamp";
 import { CopyIcon } from "./icons/CopyIcon";
 import { DropdownMenuPortal } from "./DropdownMenuPortal";
 
@@ -139,7 +140,6 @@ export type PVCListTableProps = {
   beginResize: (key: (typeof PVC_COLUMN_KEYS)[number]) => (e: React.MouseEvent) => void;
   totalWidth: number;
   pods: Pod[];
-  listAgeNow: number;
   effectiveClusterId: string | null;
   canWrite: boolean;
   menuOpenKey: string | null;
@@ -165,7 +165,6 @@ export function PVCListTable({
   beginResize,
   totalWidth,
   pods,
-  listAgeNow,
   effectiveClusterId,
   canWrite,
   menuOpenKey,
@@ -183,6 +182,10 @@ export function PVCListTable({
 }: PVCListTableProps) {
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const colCount = PVC_COLUMN_KEYS.length;
+  const actions = useRowActions({
+    openDescribe, copyName, openEditTab, setActionConfirm, deletePvcApi, onDeletedOne,
+  });
+
   return (
     <table
       style={{
@@ -219,22 +222,28 @@ export function PVCListTable({
           })}
         </tr>
       </thead>
-      <tbody className="wl-table-body">
-        {pvcLoading && sortedRows.length === 0 && (
-          <tr className="wl-table-row">
-            <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-              加载中…
-            </td>
-          </tr>
-        )}
-        {!pvcLoading && sortedRows.length === 0 && (
-          <tr className="wl-table-row">
-            <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-              暂无 PersistentVolumeClaim
-            </td>
-          </tr>
-        )}
-        {sortedRows.map((raw) => {
+      <ResourceTableBody rows={sortedRows} sort={listSort}
+        inputs={(_row, key) => [
+          menuOpenKey === key, rowBusyKey === key, pods, effectiveClusterId, canWrite,
+        ]}
+        placeholder={<>
+          {pvcLoading && sortedRows.length === 0 && (
+            <tr className="wl-table-row">
+              <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                加载中…
+              </td>
+            </tr>
+          )}
+          {!pvcLoading && sortedRows.length === 0 && (
+            <tr className="wl-table-row">
+              <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                暂无 PersistentVolumeClaim
+              </td>
+            </tr>
+          )}
+        </>}
+      >
+        {(raw) => {
           const row = raw as PvcListRow;
           const menuKey = `${row.metadata?.namespace ?? ""}/${row.metadata?.name ?? ""}`;
           const isMenuOpen = menuOpenKey === menuKey;
@@ -251,7 +260,6 @@ export function PVCListTable({
             whiteSpace: "nowrap",
             maxWidth: 0,
           };
-          const age = formatAgeFromMetadata(row.metadata as { creationTimestamp?: string }, listAgeNow);
           const usedByTitle =
             usedBySummary !== "—" ? `${PVC_USED_BY_DESCRIBE_HINT}（${usedBySummary}）` : undefined;
           return (
@@ -267,7 +275,7 @@ export function PVCListTable({
                       className="wl-table-hover-copy__truncate"
                       onClick={(e) => {
                         e.stopPropagation();
-                        openDescribe(row);
+                        actions.current.openDescribe(row);
                       }}
                       style={{
                         padding: 0,
@@ -286,7 +294,7 @@ export function PVCListTable({
                     className="wl-table-hover-copy__btn"
                     onClick={(e) => {
                       e.stopPropagation();
-                      copyName(pname);
+                      actions.current.copyName(pname);
                     }}
                     title="复制 PVC 名称"
                     aria-label={`复制 PVC 名称：${pname}`}
@@ -321,7 +329,7 @@ export function PVCListTable({
               <td style={baseCell} title={ops.title || ops.text}>
                 {ops.text}
               </td>
-              <td style={baseCell}>{age}</td>
+              <ListAgeCell metadata={row.metadata} style={baseCell} />
               <td style={{ ...tdStyle, overflow: "visible" }} onClick={(e) => e.stopPropagation()}>
                 <div style={{ position: "relative" }}>
                   <button
@@ -360,7 +368,7 @@ export function PVCListTable({
                       disabled={rowBusy}
                       onClick={() => {
                         setMenuOpenKey(null);
-                        openEditTab(row);
+                        actions.current.openEditTab(row);
                       }}
                     >
                       <span style={{ marginRight: 8 }}>✎</span> {canWrite ? "Edit" : "View YAML"}
@@ -376,6 +384,7 @@ export function PVCListTable({
                       onClick={() => {
                         setMenuOpenKey(null);
                         if (!effectiveClusterId) return;
+                        const { setActionConfirm, deletePvcApi, onDeletedOne } = actions.current;
                         setActionConfirm({
                           title: "确认删除 1 个 PersistentVolumeClaim？",
                           description: "删除后不可恢复。",
@@ -407,8 +416,8 @@ export function PVCListTable({
               </td>
             </tr>
           );
-        })}
-      </tbody>
+        }}
+      </ResourceTableBody>
     </table>
   );
 }
