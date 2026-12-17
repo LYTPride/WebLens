@@ -144,6 +144,7 @@ export function StatefulSetsListTable({
                 key={key}
                 label={label}
                 sort={isStatefulSetSortableColumnKey(key) ? {
+                  initialDirection: key === "health" ? "desc" : "asc",
                   direction: statefulsetsListSort?.key === key ? statefulsetsListSort.direction : null,
                   onChange: (direction) => setStatefulsetsListSort({ key, direction }),
                 } : undefined}

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { locate, ownedPods } from "../src/utils/resourceNavigation.ts";
-import { containerRows, podTimeline, podReferences } from "../src/utils/podDiagnostics.ts";
+import { containerRows, podTimeline, podReferences, eventReferences } from "../src/utils/podDiagnostics.ts";
 import { deploymentOperation, operationProgress } from "../src/utils/operationProgress.ts";
 
 const metadata = { namespace: "demo", name: "app", uid: "uid", generation: 4 };
@@ -71,4 +71,24 @@ test("工作负载反查按控制器 UID，排除同名旧副本及非控制器�
     metadata: { ...metadata, ownerReferences: [ref] },
   }));
   assert.deepEqual(ownedPods(rows, { workload: "Deployment", namespace: "demo", ownerUids: ["rs"] }), [rows[0]]);
+});
+
+test("调度和挂载事件仅推荐同命名空间的实际引用，未指名时保留全部候选 PVC", () => {
+  const target = { metadata, spec: { ...pod.spec, volumes: [
+    ...pod.spec.volumes, { name: "logs", persistentVolumeClaim: { claimName: "logs-pvc" } },
+    { name: "settings-vol", configMap: { name: "settings" } },
+  ], imagePullSecrets: [{ name: "registry" }] } };
+  const refs = podReferences({ pod: target });
+  const names = (reason, message) => eventReferences(target, refs, { reason, message }).map(r => r.name);
+  assert.deepEqual(names("FailedScheduling", "pod has unbound immediate PersistentVolumeClaims."), ["data", "logs-pvc"]);
+  assert.deepEqual(names("FailedScheduling", 'persistentvolumeclaim "data" not found'), ["data"]);
+  assert.deepEqual(names("FailedScheduling", "0/6 nodes are available: Insufficient cpu"), []);
+  assert.deepEqual(names("FailedMount", 'MountVolume.SetUp failed for volume "settings-vol"'), ["settings"]);
+  assert.deepEqual(names("FailedMount", 'configmap "settings-old" not found'), []);
+  assert.deepEqual(names("FailedAttachVolume", 'AttachVolume.Attach failed for volume "logs"'), ["logs-pvc"]);
+  assert.deepEqual(names("Failed", "couldn’t find key in Secret demo/token"), ["token"]);
+  assert.deepEqual(names("Failed", "couldn’t find key in Secret other/token"), []);
+  assert.deepEqual(names("FailedToRetrieveImagePullSecret", "Unable to retrieve some image pull secrets (registry)"), ["registry"]);
+  assert.deepEqual(names("FailedToRetrieveImagePullSecret", "(token)"), []);
+  assert.deepEqual(names("BackOff", "Back-off pulling image"), []);
 });

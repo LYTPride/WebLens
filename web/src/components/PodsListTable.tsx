@@ -118,6 +118,7 @@ export function PodsListTable({
                   key={key}
                   label={label}
                   sort={isPodSortableColumnKey(key) ? {
+                    initialDirection: key === "health" ? "desc" : "asc",
                     direction: podsListSort?.key === key ? podsListSort.direction : null,
                     onChange: (direction) => setPodsListSort({ key, direction }),
                   } : undefined}

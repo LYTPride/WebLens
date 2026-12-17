@@ -30,7 +30,6 @@ import { useResourceNavigation } from "../hooks/useResourceNavigation";
 import { OperationProgress } from "../components/OperationProgress";
 import { deploymentOperation, type Operation } from "../utils/operationProgress";
 import { PodDiagnostics } from "../components/describe/PodDiagnostics";
-import { podTimeline } from "../utils/podDiagnostics";
 import { locate, ownedPods, type WorkloadFilter, type ResourceTarget } from "../utils/resourceNavigation";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -175,7 +174,8 @@ import {
   type NodeListRow,
 } from "../utils/nodeTable";
 import { eventMatchesFilter } from "../utils/eventTable";
-import { indexStatefulSetPods, aggregatePodHealthLabel } from "../utils/statefulsetPods";
+import { indexStatefulSetPods } from "../utils/statefulsetPods";
+import { QuickStart } from "../components/QuickStart";
 import { ClearableSearchInput } from "../components/ClearableSearchInput";
 import {
   WL_SEARCHABLE_DROPDOWN_INPUT_STYLE,
@@ -187,7 +187,6 @@ import {
 } from "../components/SearchableDropdownPrimitives";
 import { DropdownMenuPortal } from "../components/DropdownMenuPortal";
 import { SearchableDropdownPanelPortal } from "../components/SearchableDropdownPanelPortal";
-import { DescribeEventsSection } from "../components/describe/DescribeEventsSection";
 import { DeploymentDescribeContent } from "../components/describe/DeploymentDescribeContent";
 import { StatefulSetDescribeContent } from "../components/describe/StatefulSetDescribeContent";
 import { IngressDescribeContent } from "../components/describe/IngressDescribeContent";
@@ -1933,6 +1932,20 @@ export const App: React.FC = () => {
     }
   };
 
+  const sortAlert = (message: string, sort: () => void) => (
+    <button type="button" className="wl-list-inline-alert" onClick={() => {
+      sort();
+      listPane.current?.scrollTo(0, 0);
+    }}>
+      <span aria-hidden>⚠</span>{message}
+    </button>
+  );
+
+  const openScopeMenu = () => {
+    setClusterDropdownOpen(true);
+    if (!reloading) void reloadClusters();
+  };
+
   const copyName = (value: string) => {
     const v = value?.trim();
     if (!v) return;
@@ -1972,6 +1985,7 @@ export const App: React.FC = () => {
     : currentScope?.alias ? `${currentScope.alias}（${scopeLocation}）` : scopeLocation;
 
   const applyClusterAndNamespace = (combo: ClusterCombo) => {
+    if (!activeClusterId) listPane.current?.scrollTo(0, 0);
     setClusterDropdownOpen(false);
     setClusterSearchKeyword("");
     clusterScopeTriggerRef.current?.focus();
@@ -2823,14 +2837,9 @@ export const App: React.FC = () => {
     return k ? rows.filter(p => p.metadata.name.toLowerCase().includes(k)) : rows;
   }, [pods, nameFilter, podFilter, exactTarget]);
 
-  // Pods 全局提示：只要存在任意非“健康”标签就提示
   const hasNonHealthyPods = useMemo(
-    () =>
-      pods.some((p) => {
-        const label = p.healthLabel || "健康";
-        return label !== "健康";
-      }),
-    [pods],
+    () => filteredPods.some(p => (p.healthLabel ?? "健康") !== "健康"),
+    [filteredPods],
   );
 
   const filteredResourceItems = useMemo(
@@ -2881,11 +2890,6 @@ export const App: React.FC = () => {
     return m;
   }, [currentView, ingressItems, ingressServices, matchPods, ingressIssues]);
 
-  const hasNonHealthyIngresses = useMemo(
-    () => [...ingressTroubleshootByKey.values()].some((d) => d.healthRank > 0),
-    [ingressTroubleshootByKey],
-  );
-
   const ingressSortStatsByKey = useMemo(() => {
     const m = new Map<string, IngressSortStats>();
     for (const raw of filteredIngresses) {
@@ -2902,6 +2906,11 @@ export const App: React.FC = () => {
     }
     return m;
   }, [filteredIngresses, ingressTroubleshootByKey]);
+
+  const hasNonHealthyIngresses = useMemo(
+    () => [...ingressSortStatsByKey.values()].some(row => row.healthRank > 0),
+    [ingressSortStatsByKey],
+  );
 
   const sortedIngresses = useMemo(() => {
     const getStats = (row: IngressRow) => {
@@ -2957,9 +2966,6 @@ export const App: React.FC = () => {
     return diagnostics;
   }, [currentView, serviceItems, serviceEndpointsByKey, matchPods]);
 
-  const hasRiskyServices = useMemo(() => [...serviceDiagnostics.values()]
-    .some(d => d.label === "严重" || d.label === "警告"), [serviceDiagnostics]);
-
   const serviceSortStatsByKey = useMemo(() => {
     const m = new Map<string, ServiceSortStats>();
     for (const raw of filteredServices) {
@@ -2975,6 +2981,11 @@ export const App: React.FC = () => {
     }
     return m;
   }, [filteredServices, serviceDiagnostics]);
+
+  const hasRiskyServices = useMemo(
+    () => [...serviceSortStatsByKey.values()].some(row => row.healthRank >= 2),
+    [serviceSortStatsByKey],
+  );
 
   const sortedServices = useMemo(() => {
     const getStats = (row: ServiceSortRow) => {
@@ -3009,14 +3020,6 @@ export const App: React.FC = () => {
     return rows.filter((i) => pvcMatchesNameFilter(i as PvcListRow, k));
   }, [exactTarget, pvcItems, nameFilter]);
 
-  const hasRiskyPvcs = useMemo(() => {
-    for (const raw of pvcItems) {
-      const s = derivePvcStatusSummary(raw as PvcListRow);
-      if (s.label !== "健康") return true;
-    }
-    return false;
-  }, [pvcItems]);
-
   const pvcSortStatsByKey = useMemo(() => {
     const m = new Map<string, PvcSortStats>();
     for (const raw of filteredPvcs) {
@@ -3037,6 +3040,11 @@ export const App: React.FC = () => {
     }
     return m;
   }, [filteredPvcs, pods]);
+
+  const hasRiskyPvcs = useMemo(
+    () => [...pvcSortStatsByKey.values()].some(row => row.statusRank > 0),
+    [pvcSortStatsByKey],
+  );
 
   const sortedPvcs = useMemo(() => {
     const getStats = (row: PvcSortRow) => {
@@ -3095,13 +3103,6 @@ export const App: React.FC = () => {
     });
   }, [exactTarget, configMapItems, configMapRefsByKey, configMapRisksByKey, nameFilter, pods]);
 
-  const hasRiskyConfigMaps = useMemo(() => {
-    for (const risks of configMapRisksByKey.values()) {
-      if (configMapRiskRank(risks) > 0) return true;
-    }
-    return false;
-  }, [configMapRisksByKey]);
-
   const configMapSortStatsByKey = useMemo(() => {
     const m = new Map<string, ConfigMapSortStats>();
     for (const cm of filteredConfigMaps) {
@@ -3117,6 +3118,11 @@ export const App: React.FC = () => {
     }
     return m;
   }, [filteredConfigMaps, configMapRefsByKey, configMapRisksByKey, pods]);
+
+  const hasRiskyConfigMaps = useMemo(
+    () => [...configMapSortStatsByKey.values()].some(row => row.riskRank > 0),
+    [configMapSortStatsByKey],
+  );
 
   const sortedConfigMaps = useMemo(() => {
     const getStats = (row: ConfigMapListRow) => {
@@ -3140,8 +3146,8 @@ export const App: React.FC = () => {
   }, [eventItems, nameFilter]);
 
   const hasWarningEvents = useMemo(
-    () => eventItems.some((i) => (i as EventSortRow).type?.toLowerCase() === "warning"),
-    [eventItems],
+    () => filteredEvents.some((i) => (i as EventSortRow).type?.toLowerCase() === "warning"),
+    [filteredEvents],
   );
 
   const sortedEvents = useMemo(() => {
@@ -3242,6 +3248,11 @@ export const App: React.FC = () => {
     return m;
   }, [filteredStatefulSets, statefulSetPods]);
 
+  const hasNonHealthyStatefulSets = useMemo(
+    () => [...statefulsetStsStatsByKey.values()].some(row => row.stats.healthRank > 0),
+    [statefulsetStsStatsByKey],
+  );
+
   const sortedStatefulSets = useMemo(() => {
     const getStats = (row: StatefulSetRow) => {
       const k = `${row.metadata.namespace ?? ""}/${row.metadata.name}`;
@@ -3261,10 +3272,6 @@ export const App: React.FC = () => {
     statefulsetStsStatsByKey,
     statefulsetsListSort?.key === "age" ? listAgeNow : 0,
   ]);
-
-  const hasNonHealthyStatefulSets = useMemo(() => statefulsetItems.some(({ metadata }) =>
-    aggregatePodHealthLabel(statefulSetPods.get((metadata.namespace ?? "") + "/" + metadata.name) ?? []) !== "健康"
-  ), [statefulsetItems, statefulSetPods]);
 
   const describeStsChildPods = useMemo(() => {
     if (describeTarget?.kind !== "statefulset") return [];
@@ -3767,10 +3774,7 @@ export const App: React.FC = () => {
               className="wl-scope-trigger"
               aria-expanded={clusterDropdownOpen}
               title={scopeLabel}
-              onClick={() => {
-                setClusterDropdownOpen(true);
-                if (!reloading) void reloadClusters();
-              }}
+              onClick={openScopeMenu}
             >
               <span>{scopeLabel}</span>
               <span aria-hidden>▾</span>
@@ -4607,7 +4611,7 @@ export const App: React.FC = () => {
             {!loading && !error && clusters.length === 0 && (
               <div>未发现任何集群，请检查 kubeconfig 目录配置。</div>
             )}
-            {!loading && clusters.length > 0 && (
+            {!loading && clusters.length > 0 && activeClusterId && (
               <>
                 <div
                   style={{
@@ -4896,61 +4900,33 @@ export const App: React.FC = () => {
                           本地时间与集群时间存在偏差，Age 已按服务端时间校准
                         </span>
                       )}
-                    {!applyingSelection && currentView === "pods" && hasNonHealthyPods && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在非“健康”状态的 Pod，可按状态标签排序快速定位。
-                      </span>
+                    {!applyingSelection && currentView === "pods" && hasNonHealthyPods && sortAlert(
+                      "当前范围内存在非“健康”状态的 Pod，点击此处或「状态标签」列可将异常排在最前。",
+                      () => setPodsListSort({ key: "health", direction: "desc" }),
                     )}
-                    {!applyingSelection && currentView === "statefulsets" && hasNonHealthyStatefulSets && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在异常 StatefulSet，请重点关注实例健康状态与存储情况。
-                      </span>
+                    {!applyingSelection && currentView === "statefulsets" && hasNonHealthyStatefulSets && sortAlert(
+                      "当前范围内存在异常 StatefulSet，点击此处或「状态标签」列优先查看异常实例。",
+                      () => setStatefulsetsListSort({ key: "health", direction: "desc" }),
                     )}
-                    {!applyingSelection && currentView === "ingresses" && hasNonHealthyIngresses && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在非健康 Ingress，可按「状态」列排序；展开行查看规则与后端，并可跳转 Service / Pods。
-                      </span>
+                    {!applyingSelection && currentView === "ingresses" && hasNonHealthyIngresses && sortAlert(
+                      "当前范围内存在非健康 Ingress，点击此处或「状态」列优先查看异常后端。",
+                      () => setIngressesListSort({ key: "health", direction: "desc" }),
                     )}
-                    {!applyingSelection && currentView === "events" && hasWarningEvents && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在 Warning 事件，已按「Warning 优先、最近发生优先」排序；可点击关联对象跳转排障。
-                      </span>
+                    {!applyingSelection && currentView === "events" && hasWarningEvents && sortAlert(
+                      "当前范围内存在 Warning 事件，点击此处或「Type」列优先查看警告。",
+                      () => setEventsListSort({ key: "type", direction: "asc" }),
                     )}
-                    {!applyingSelection && currentView === "persistentvolumeclaims" && hasRiskyPvcs && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在未就绪或异常的 PVC，可按「状态」排序后点击 Name 打开 Describe 核对绑定与关联 Pod。
-                      </span>
+                    {!applyingSelection && currentView === "persistentvolumeclaims" && hasRiskyPvcs && sortAlert(
+                      "当前范围内存在未就绪或异常的 PVC，点击此处或「Status」列优先查看异常卷声明。",
+                      () => setPvcsListSort({ key: "status", direction: "desc" }),
                     )}
-                    {!applyingSelection && currentView === "configmaps" && hasRiskyConfigMaps && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在未引用、空配置、超大或疑似敏感 ConfigMap，可按「风险」排序并点击 Name 查看影响范围。
-                      </span>
+                    {!applyingSelection && currentView === "configmaps" && hasRiskyConfigMaps && sortAlert(
+                      "当前范围内存在有风险的 ConfigMap，点击此处或「风险」列优先查看高风险配置。",
+                      () => setConfigMapsListSort({ key: "risk", direction: "desc" }),
                     )}
-                    {!applyingSelection && currentView === "services" && hasRiskyServices && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在警告或严重级 Service，请查看 Endpoints/状态列并展开核对端口与后端。
-                      </span>
+                    {!applyingSelection && currentView === "services" && hasRiskyServices && sortAlert(
+                      "当前范围内存在警告或严重级 Service，点击此处或「状态」列优先查看异常服务。",
+                      () => setServicesListSort({ key: "health", direction: "desc" }),
                     )}
                   </div>
                   {trail.map((entry, index) => (
@@ -5021,6 +4997,9 @@ export const App: React.FC = () => {
               overflowX: "auto",
             }}
           >
+            {!loading && !error && clusters.length > 0 && !activeClusterId && (
+              <QuickStart openScopeMenu={openScopeMenu} />
+            )}
             <React.Suspense fallback="正在加载资源列表…">
             {!loading && clusters.length > 0 && activeClusterId && (
               syncState.includes("权限") ? (
@@ -5589,18 +5568,9 @@ export const App: React.FC = () => {
                     </section>
                   )}
 
-                  {describePodData.eventsUnavailable && <div>关联事件不可用，仅显示容器时间线</div>}
-                  <DescribeEventsSection title="事件与容器时间线" events={podTimeline(describePodData)} />
                 </div>
               )}
               {!describeLoading && describeTarget.kind === "deployment" && describeDeploymentData && (
-                <>
-                {describeDeploymentData.view.replicaSetUids ? (
-                  <ResourceJumpChip label="查看所属 Pods" onClick={() => navigate("pods", null, {
-                    workload: "Deployment", name: describeTarget.name, namespace: describeTarget.namespace,
-                    ownerUids: describeDeploymentData.view.replicaSetUids ?? [],
-                  })} />
-                ) : <span>ReplicaSet 关联数据不可用</span>}
                 <DeploymentDescribeContent
                   view={describeDeploymentData.view}
                   events={describeDeploymentData.events ?? []}
@@ -5608,15 +5578,16 @@ export const App: React.FC = () => {
                     { creationTimestamp: describeDeploymentData.view.creationTimestamp },
                     listAgeNow,
                   )}
-                />
-                </>
+                >
+                  {describeDeploymentData.view.replicaSetUids ? (
+                    <ResourceJumpChip label="查看所属 Pods" onClick={() => navigate("pods", null, {
+                      workload: "Deployment", name: describeTarget.name, namespace: describeTarget.namespace,
+                      ownerUids: describeDeploymentData.view.replicaSetUids ?? [],
+                    })} />
+                  ) : <span>ReplicaSet 关联数据不可用</span>}
+                </DeploymentDescribeContent>
               )}
               {!describeLoading && describeTarget.kind === "statefulset" && describeStatefulSetData && (
-                <>
-                {describeTarget.uid && <ResourceJumpChip label="查看所属 Pods" onClick={() => navigate("pods", null, {
-                  workload: "StatefulSet", name: describeTarget.name, namespace: describeTarget.namespace,
-                  ownerUids: [describeTarget.uid!],
-                })} />}
                 <StatefulSetDescribeContent
                   view={describeStatefulSetData.view}
                   events={describeStatefulSetData.events ?? []}
@@ -5626,8 +5597,12 @@ export const App: React.FC = () => {
                   )}
                   childPods={describeStsChildPods}
                   stsName={describeTarget.name}
-                />
-                </>
+                >
+                  {describeTarget.uid && <ResourceJumpChip label="查看所属 Pods" onClick={() => navigate("pods", null, {
+                    workload: "StatefulSet", name: describeTarget.name, namespace: describeTarget.namespace,
+                    ownerUids: [describeTarget.uid!],
+                  })} />}
+                </StatefulSetDescribeContent>
               )}
               {!describeLoading && describeTarget.kind === "ingress" && (
                 <IngressDescribeContent

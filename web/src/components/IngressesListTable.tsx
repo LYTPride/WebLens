@@ -114,6 +114,7 @@ export function IngressesListTable({
                   key={k}
                   label={INGRESS_COLUMN_LABELS[k]}
                   sort={sk != null && isIngressSortableColumnKey(sk) ? {
+                    initialDirection: sk === "health" ? "desc" : "asc",
                     direction: ingressesListSort?.key === sk ? ingressesListSort.direction : null,
                     onChange: (direction) => setIngressesListSort({ key: sk, direction }),
                   } : undefined}

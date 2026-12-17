@@ -54,3 +54,38 @@ export function podTimeline(data: PodDescribe): K8sEvent[] {
   const time = (e: K8sEvent) => Date.parse(e.lastTimestamp ?? e.firstTimestamp ?? e.metadata?.creationTimestamp ?? "") || 0;
   return events.sort((a, b) => time(b) - time(a));
 }
+
+// 事件文本只用来缩小 Pod 声明的引用范围，不能直接作为跳转目标。
+export function eventReferences(pod: Pod, refs: ReturnType<typeof podReferences>, event: K8sEvent) {
+  const message = event.message ?? "";
+  const reason = event.reason ?? "";
+  if (reason === "FailedToRetrieveImagePullSecret") {
+    const secrets = refs.filter(r => r.kind === "Secret" && pod.spec?.imagePullSecrets?.some(s => s.name === r.name));
+    const names = message.match(/\(([^)]+)\)/)?.[1]?.split(/,\s*/);
+    return names ? secrets.filter(r => names.includes(r.name)) : secrets;
+  }
+  if (!["FailedScheduling", "FailedMount", "FailedAttachVolume", "FailedMapVolume", "Failed"].includes(reason)) return [];
+
+  const named = message.match(/\b(persistentvolumeclaim|pvc|configmap|secret)\s+["']?([\w.-]+(?:\/[\w.-]+)?)["']?/i);
+  if (named) {
+    const kind = named[1].toLowerCase();
+    const parts = named[2].split("/");
+    if (parts.length === 2 && parts[0] !== pod.metadata.namespace) return [];
+    const name = parts.pop();
+    return refs.filter(r => r.kind.toLowerCase() === (kind === "pvc" ? "persistentvolumeclaim" : kind) && r.name === name);
+  }
+  if (reason === "FailedScheduling" && /unbound immediate PersistentVolumeClaims/i.test(message)) {
+    return refs.filter(r => r.kind === "PersistentVolumeClaim");
+  }
+  const volumeName = message.match(/\bfor volume "([^"]+)"/i)?.[1];
+  const volume = pod.spec?.volumes?.find(v => volumeName && v.name === volumeName);
+  if (!volume) return [];
+  return refs.filter(r => {
+    if (r.kind === "PersistentVolumeClaim") return volume.persistentVolumeClaim?.claimName === r.name;
+    if (r.kind === "ConfigMap") return volume.configMap?.name === r.name ||
+      volume.projected?.sources?.some(s => s.configMap?.name === r.name);
+    if (r.kind === "Secret") return volume.secret?.secretName === r.name || volume.csi?.nodePublishSecretRef?.name === r.name ||
+      volume.projected?.sources?.some(s => s.secret?.name === r.name);
+    return false;
+  });
+}

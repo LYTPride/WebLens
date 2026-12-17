@@ -161,6 +161,9 @@ export function IngressDescribeContent({
   const hostCount = typeof view.hostCount === "number" ? view.hostCount : 0;
   const pathCount = typeof view.pathCount === "number" ? view.pathCount : rules.length;
   const diagRows = troubleshoot?.ruleRows ?? [];
+  const affectedServices = [...new Set(diagRows
+    .filter(r => r.severityRank > 0 && r.serviceName && r.serviceName !== "—" && r.status !== "Service 不存在")
+    .map(r => r.serviceName))];
   const useDiagTable = !!troubleshoot && diagRows.length > 0;
 
   const noSelectorBackendCount = troubleshoot
@@ -171,6 +174,17 @@ export function IngressDescribeContent({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <DescribeEventsSection events={Array.isArray(events) ? events.filter(Boolean) : []} />
+      {onJumpServices && affectedServices.length > 0 && (
+        <div className="wl-context">
+          <strong>建议核对异常规则对应的 Service</strong>
+          <div className="wl-diagnostic-actions">
+            {affectedServices.map(name => (
+              <ResourceJumpChip key={name} label={name} onClick={() => onJumpServices(name)} />
+            ))}
+          </div>
+        </div>
+      )}
       <section>
         <h4 style={sectionTitle}>基本信息</h4>
         <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", lineHeight: 1.6 }}>
@@ -436,8 +450,6 @@ export function IngressDescribeContent({
           </div>
         </section>
       )}
-
-      <DescribeEventsSection events={Array.isArray(events) ? events.filter(Boolean) : []} />
     </div>
   );
 }

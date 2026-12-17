@@ -215,6 +215,7 @@ export function ServicesListTable({
                 key={k}
                 label={SERVICE_COLUMN_LABELS[k]}
                 sort={sk != null && isServiceSortableColumnKey(sk) ? {
+                  initialDirection: sk === "health" ? "desc" : "asc",
                   direction: listSort?.key === sk ? listSort.direction : null,
                   onChange: (direction) => setListSort({ key: sk, direction }),
                 } : undefined}

@@ -227,6 +227,7 @@ export function ConfigMapsListTable({
                 key={k}
                 label={CONFIGMAP_COLUMN_LABELS[k]}
                 sort={sk != null ? {
+                  initialDirection: sk === "risk" ? "desc" : "asc",
                   direction: listSort?.key === sk ? listSort.direction : null,
                   onChange: (direction) => setListSort({ key: sk, direction }),
                 } : undefined}
