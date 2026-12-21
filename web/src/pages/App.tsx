@@ -4026,9 +4026,29 @@ export const App: React.FC = () => {
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 style={{ margin: "0 0 16px", fontSize: 16 }}>
-              平台配置 · {configActiveTab === "kubeconfig" ? "kubeconfig 存放目录" : "集群作用域设置"}
-            </h3>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>
+                平台配置 · {configActiveTab === "kubeconfig" ? "kubeconfig 存放目录" : "集群作用域设置"}
+              </h3>
+              {configActiveTab === "combos" && (
+                <button
+                  type="button"
+                  disabled={configSaving}
+                  onClick={() => setConfigModalOpen(false)}
+                  style={{
+                    padding: "5px 9px",
+                    borderRadius: 6,
+                    border: "1px solid var(--wl-border-subtle)",
+                    background: "var(--wl-bg-elevated)",
+                    color: "var(--wl-text-primary)",
+                    cursor: "pointer",
+                    fontSize: 12,
+                  }}
+                >
+                  关闭
+                </button>
+              )}
+            </div>
 
             {configActiveTab === "kubeconfig" && (
               <>

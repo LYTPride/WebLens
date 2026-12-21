@@ -24,8 +24,10 @@ import {
 import { AuditLogDialog } from "../components/AuditLogDialog";
 import { ClearableSearchInput } from "../components/ClearableSearchInput";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { DropdownMenuPortal } from "../components/DropdownMenuPortal";
+import { Z_INDEX } from "../constants/zLayers";
 import { CopyIcon } from "../components/icons/CopyIcon";
-import { kubeconfigDisplayFileName } from "../components/SearchableDropdownPrimitives";
+import { kubeconfigDisplayFileName, WL_SEARCHABLE_DROPDOWN_SCROLL_STYLE } from "../components/SearchableDropdownPrimitives";
 import { useAuth } from "./AuthContext";
 
 type PublicTab = "users" | "scopes" | "grants" | "groups" | "audit";
@@ -121,27 +123,93 @@ async function copyTextToClipboard(value: string): Promise<boolean> {
   }
 }
 
-const RoleSelect: React.FC<{
-  value: GrantRole;
+function AccessSelect<T extends string | number>({ label, value, options, width, disabled, onChange }: {
+  label: string;
+  value: T;
+  options: readonly (readonly [T, string])[];
+  width: number;
   disabled?: boolean;
-  onChange: (role: GrantRole) => void;
-}> = ({ value, disabled, onChange }) => (
-  <select
-    value={value}
-    disabled={disabled}
-    onChange={(event) => onChange(event.target.value as GrantRole)}
-    style={{
-      ...inputStyle,
-      width: 132,
-      padding: "5px 7px",
-      cursor: disabled ? "not-allowed" : "pointer",
-    }}
-  >
-    <option value="none">未授权</option>
-    <option value="viewer">只读观察者</option>
-    <option value="operator">读写运维</option>
-  </select>
-);
+  onChange: (next: T) => void;
+}) {
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const listId = React.useId();
+  const [active, setActive] = useState<number | null>(null);
+  const selected = Math.max(0, options.findIndex(([key]) => key === value));
+  const open = active !== null && !disabled;
+  const close = () => setActive(null);
+  const choose = (next: T) => {
+    close();
+    onChange(next);
+    triggerRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (open) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: "nearest" });
+  }, [active, listId, open]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        role="combobox"
+        aria-label={label}
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={open ? `${listId}-${active}` : undefined}
+        disabled={disabled}
+        onClick={() => setActive(open ? null : selected)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            const step = event.key === "ArrowDown" ? 1 : -1;
+            setActive(active === null ? selected : (active + step + options.length) % options.length);
+          } else if (active !== null && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault();
+            choose(options[active][0]);
+          } else if (event.key === "Tab") close();
+        }}
+        style={{ ...inputStyle, width, display: "flex", alignItems: "center", justifyContent: "space-between",
+          gap: 6, outline: undefined, cursor: disabled ? "not-allowed" : "pointer" }}
+      >
+        <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{options[selected][1]}</span>
+        <svg aria-hidden width="12" height="12" viewBox="0 0 12 12" style={{ flexShrink: 0 }}>
+          <path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+      </button>
+      {open && (
+        <DropdownMenuPortal triggerRef={triggerRef} align="left" onClose={close}
+          surfaceStyle={{ minWidth: width, maxWidth: "90vw", padding: 4, boxSizing: "border-box" }}>
+          <div id={listId} role="listbox" aria-label={label} style={WL_SEARCHABLE_DROPDOWN_SCROLL_STYLE}>
+            {options.map(([key, text], index) => (
+              <div
+                key={key}
+                id={`${listId}-${index}`}
+                role="option"
+                aria-selected={key === value}
+                className={`wl-searchable-dropdown-row${index === active ? " wl-searchable-dropdown-row--selected" : ""}`}
+                onClick={() => choose(key)}
+                style={{
+                  padding: "7px 9px",
+                  fontSize: 13,
+                  borderRadius: 4,
+                  cursor: "pointer",
+                  overflowWrap: "anywhere",
+                  fontWeight: key === value ? 700 : 400,
+                  color: key === value ? "var(--wl-text-heading)" : undefined,
+                }}
+              >
+                {text}
+              </div>
+            ))}
+          </div>
+        </DropdownMenuPortal>
+      )}
+    </>
+  );
+}
+
+const roleOptions = [["none", "未授权"], ["viewer", "只读观察者"], ["operator", "读写运维"]] as const;
 
 const Switch: React.FC<{
   checked: boolean;
@@ -589,7 +657,7 @@ export const AdminAccessModal: React.FC<{
         style={{
           position: "fixed",
           inset: 0,
-          zIndex: 160,
+          zIndex: Z_INDEX.dropdownBackdrop - 1,
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
@@ -710,16 +778,14 @@ export const AdminAccessModal: React.FC<{
                     placeholder="用户名"
                     style={{ ...inputStyle, width: 210 }}
                   />
-                  <select
+                  <AccessSelect<"admin" | "user">
+                    label="平台身份"
+                    width={140}
                     value={newUserRole}
-                    onChange={(event) => setNewUserRole(event.target.value as "admin" | "user")}
+                    onChange={setNewUserRole}
                     disabled={busy}
-                    aria-label="平台身份"
-                    style={{ ...inputStyle, width: 140 }}
-                  >
-                    <option value="user">普通用户</option>
-                    <option value="admin">平台管理员</option>
-                  </select>
+                    options={[["user", "普通用户"], ["admin", "平台管理员"]]}
+                  />
                   <button type="button" disabled={busy || !newUsername.trim()} onClick={createUser} style={buttonStyle}>
                     创建用户
                   </button>
@@ -936,7 +1002,7 @@ export const AdminAccessModal: React.FC<{
                                       <div style={{ color: "var(--wl-text-primary)", fontSize: 13, fontWeight: 700 }}>{group.name}</div>
                                       <div style={{ color: "var(--wl-text-muted)", fontSize: 11 }}>{group.scopeCount} 个作用域 · {group.description || "无说明"}</div>
                                     </div>
-                                    <RoleSelect value={groupRole(group.id)} disabled={busy} onChange={(role) => setGroupRole(group.id, role)} />
+                                    <AccessSelect<GrantRole> label={`${group.name} 组角色`} width={132} options={roleOptions} value={groupRole(group.id)} disabled={busy} onChange={(role) => setGroupRole(group.id, role)} />
                                   </div>
                                 ))}
                               </div>
@@ -962,7 +1028,7 @@ export const AdminAccessModal: React.FC<{
                                         <div style={{ color: "var(--wl-text-primary)", fontSize: 13 }}>{comboLabel(combo)}</div>
                                         <div style={{ color: "var(--wl-text-muted)", fontSize: 11 }}>{owner ? `所属分组：${owner.name}` : "未分组作用域"}</div>
                                       </div>
-                                      <RoleSelect value={scopeRole(combo.id)} disabled={busy} onChange={(role) => setScopeRole(combo.id, role)} />
+                                      <AccessSelect<GrantRole> label={`${comboLabel(combo)} 作用域角色`} width={132} options={roleOptions} value={scopeRole(combo.id)} disabled={busy} onChange={(role) => setScopeRole(combo.id, role)} />
                                     </div>
                                   );
                                 })}
@@ -1135,31 +1201,49 @@ export const AdminAccessModal: React.FC<{
             ) : (
               <div style={{ height: "100%", display: "flex", flexDirection: "column", minHeight: 0 }}>
                 <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
-                  <select value={auditUserId} onChange={(event) => setAuditUserId(event.target.value ? Number(event.target.value) : "")} style={{ ...inputStyle, width: 180 }}>
-                    <option value="">全部用户</option>
-                    {users.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
-                  </select>
-                  <select value={auditAction} onChange={(event) => setAuditAction(event.target.value)} style={{ ...inputStyle, width: 180 }}>
-                    <option value="">全部操作</option>
-                    <option value="access.manage">权限管理</option>
-                    <option value="account.password.change">本人修改密码</option>
-                    <option value="root.password.recovery">root 本机恢复</option>
-                    <option value="scope.config">作用域配置</option>
-                    <option value="platform.config">平台配置</option>
-                    <option value="resource.write">资源写入</option>
-                    <option value="resource.delete">资源删除</option>
-                    <option value="resource.restart">资源重启</option>
-                    <option value="resource.scale">资源扩缩容</option>
-                    <option value="pod.exec">Shell</option>
-                    <option value="file.write">文件写入</option>
-                    <option value="access.denied">权限拒绝</option>
-                  </select>
-                  <select value={auditResult} onChange={(event) => setAuditResult(event.target.value as AuditEntry["result"] | "")} style={{ ...inputStyle, width: 150 }}>
-                    <option value="">全部结果</option>
-                    <option value="success">成功</option>
-                    <option value="failure">失败</option>
-                    <option value="denied">拒绝</option>
-                  </select>
+                  <AccessSelect<typeof auditUserId>
+                    label="审计用户"
+                    width={180}
+                    value={auditUserId}
+                    onChange={setAuditUserId}
+                    options={[
+                      ["", "全部用户"],
+                      ...users.map((user) => [user.id, user.username] as const),
+                    ]}
+                  />
+                  <AccessSelect<typeof auditAction>
+                    label="审计操作"
+                    width={180}
+                    value={auditAction}
+                    onChange={setAuditAction}
+                    options={[
+                      ["", "全部操作"],
+                      ["access.manage", "权限管理"],
+                      ["account.password.change", "本人修改密码"],
+                      ["root.password.recovery", "root 本机恢复"],
+                      ["scope.config", "作用域配置"],
+                      ["platform.config", "平台配置"],
+                      ["resource.write", "资源写入"],
+                      ["resource.delete", "资源删除"],
+                      ["resource.restart", "资源重启"],
+                      ["resource.scale", "资源扩缩容"],
+                      ["pod.exec", "Shell"],
+                      ["file.write", "文件写入"],
+                      ["access.denied", "权限拒绝"],
+                    ]}
+                  />
+                  <AccessSelect<typeof auditResult>
+                    label="审计结果"
+                    width={150}
+                    value={auditResult}
+                    onChange={setAuditResult}
+                    options={[
+                      ["", "全部结果"],
+                      ["success", "成功"],
+                      ["failure", "失败"],
+                      ["denied", "拒绝"],
+                    ]}
+                  />
                   <button type="button" disabled={auditLoading} onClick={() => void loadAudit()} style={buttonStyle}>
                     {auditLoading ? "刷新中…" : "刷新"}
                   </button>
