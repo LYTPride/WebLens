@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from "react";
+import { CloudScopeLogo } from "./CloudScopeLogo";
 import { WlPortal } from "./portal/WlPortal";
 
 export function AboutDialog({ onClose }: { onClose: () => void }) {
@@ -10,7 +11,7 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
   return (
     <WlPortal>
       <dialog ref={dialog} aria-labelledby="about-title" onClose={onClose} className="wl-about">
-        <h3 id="about-title">云镜智能体 CloudScope</h3>
+        <h3 id="about-title"><CloudScopeLogo size={32} />云镜智能体 CloudScope</h3>
         <dl>
           <dt>产品线</dt><dd>企业版</dd>
           <dt>版本</dt><dd>{version}</dd>

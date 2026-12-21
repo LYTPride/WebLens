@@ -75,7 +75,6 @@ export function PodsListTable({
 
   return (
     <>
-      {!pods.length && !exactTarget && syncState === "实时同步" && <div className="wl-context">当前作用域暂无 Pod</div>}
       <table
         style={{
           width: podTableTotalWidth,
@@ -137,6 +136,13 @@ export function PodsListTable({
           </tr>
         </thead>
         <ResourceTableBody rows={sortedPods} sort={podsListSort}
+          placeholder={!pods.length && !exactTarget && syncState === "实时同步" && (
+            <tr data-placeholder="" className="wl-table-row">
+              <td colSpan={POD_COLUMN_KEYS.length + 1} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                当前作用域暂无 Pod
+              </td>
+            </tr>
+          )}
           inputs={(_row, key) => [
             podMenuOpenKey === key, canResourceWrite, selectedPodKeys.has(key), podMenuSubmenu, canPodExec,
             effectiveClusterId,

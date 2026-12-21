@@ -41,7 +41,7 @@ export const WL_SEARCHABLE_DROPDOWN_SCROLL_STYLE: React.CSSProperties = {
   overflowY: "auto",
   overflowX: "hidden",
   overscrollBehavior: "contain",
-  scrollbarGutter: "stable",
+  scrollbarGutter: "stable both-edges",
   flex: 1,
   minHeight: 0,
   maxHeight: 260,

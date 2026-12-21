@@ -87,6 +87,7 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
         rules: [{ host: "shop.local", path: "/", pathType: "Prefix", serviceName: "gateway", port: "81" }] }, events: [] },
       "/api/clusters/local/ingresses": { items: [{ metadata: { name: "edge", namespace, uid: "edge-id" },
         spec: { rules: [{ host: "shop.local", http: { paths: [{ path: "/", backend: { service: { name: "gateway", port: { number: 81 } } } }] } }] } }] },
+      "/api/clusters/local/statefulsets": { items: [] },
       "/api/clusters/local/deployments": { items: [deployment] },
       "/api/clusters/local/services": { items: [{ metadata: { name: "gateway", namespace, uid: "svc" }, spec: service }] },
       "/api/clusters/local/services/demo/gateway/describe": { view: service, events: [] },
@@ -160,6 +161,13 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       const left = (await trigger.boundingBox()).x;
       assert.equal((await heading.boundingBox()).x, left);
       assert.equal((await table.boundingBox()).x, left);
+      const centers = await page.locator(".wl-resource-title > *, .wl-sync, .wl-refresh, .wl-list-inline-alert, .wl-list-search input")
+        .evaluateAll(items => items.map(item => {
+          const box = item.getBoundingClientRect();
+          return box.y + box.height / 2;
+        }));
+      assert.equal(centers.length, 7);
+      assert.ok(Math.max(...centers) - Math.min(...centers) < 1);
       const toggle = page.locator(".wl-product-brand button");
       assert.equal(await toggle.getAttribute("aria-expanded"), "true");
       await toggle.click();
@@ -514,6 +522,25 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       await page.waitForFunction(value => document.querySelector(".wl-resource-table-body tr td:nth-child(5)")?.textContent !== value, initialAge);
       assert.equal(await rows.first().evaluate(row => row.getAnimations().length), 0);
       await page.getByRole("button", { name: "减少动态效果" }).waitFor();
+    });
+    await t.test("短列表和空列表卡片止于最后一行", async () => {
+      const checkBottom = async text => {
+        const row = page.locator(".wl-list-pane tbody tr").filter({ hasText: text });
+        await row.waitFor();
+        const gap = await row.evaluate(el => {
+          const pane = el.closest(".wl-list-pane");
+          return pane.getBoundingClientRect().top + pane.clientHeight - el.getBoundingClientRect().bottom;
+        });
+        assert.ok(Math.abs(gap) <= 1, `${text} 行下方间距 ${gap}px`);
+      };
+      await checkBottom("worker-500");
+      await page.getByPlaceholder("按 Name 关键字过滤").clear();
+      await page.route("**/api/clusters/local/pods?*", route =>
+        route.fulfill({ json: { items: [], serverTimeMs: Date.now() } }));
+      await page.getByText("刷新列表", { exact: true }).click();
+      await checkBottom("当前作用域暂无 Pod");
+      await page.getByRole("button", { name: "Stateful Sets", exact: true }).click();
+      await checkBottom("暂无 StatefulSet");
     });
     assert.deepEqual(errors, []);
   } catch (err) {

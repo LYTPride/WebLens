@@ -24,6 +24,8 @@ import {
   IngressRow,
 } from "../resourceList/tableDefinitions";
 import { useResourceList } from "../resourceList/useResourceList";
+import "../theme/settings.css";
+import { Z_INDEX } from "../constants/zLayers";
 import { useWorkspaceTabs } from "../hooks/useWorkspaceTabs";
 import { useResourceNavigation } from "../hooks/useResourceNavigation";
 import { OperationProgress } from "../components/OperationProgress";
@@ -448,7 +450,7 @@ const clusterComboAliasInputStyle: React.CSSProperties = {
 };
 
 const clusterComboAliasButtonStyle: React.CSSProperties = {
-  padding: "2px 6px",
+  padding: "4px 6px",
   borderRadius: 4,
   border: "1px solid var(--wl-border-subtle)",
   backgroundColor: "var(--wl-bg-elevated)",
@@ -567,7 +569,7 @@ export const App: React.FC = () => {
   const [accessModalTab, setAccessModalTab] = useState<"users" | "grants" | "groups" | "audit">("users");
   /** 集群作用域预设（cluster + namespace） */
   const [clusterCombos, setClusterCombos] = useState<ClusterCombo[]>([]);
-  const [clusterCombosLoading, setClusterCombosLoading] = useState(false);
+  const [configLoading, setConfigLoading] = useState(false);
   const [comboClusterId, setComboClusterId] = useState<string>("");
   const [comboNamespace, setComboNamespace] = useState("");
   const [comboSearchKeyword, setComboSearchKeyword] = useState("");
@@ -961,14 +963,39 @@ export const App: React.FC = () => {
     if (!configModalOpen) {
       setConfigClusterPickOpen(false);
       setConfigClusterSearchKeyword("");
+      return;
     }
-  }, [configModalOpen]);
+    let current = true;
+    setConfigLoading(true);
+    setConfigError(null);
+    const load = configActiveTab === "combos"
+      ? fetchClusterCombos().then(items => { if (current) setClusterCombos(items); })
+      : fetchConfig().then(config => { if (current) setConfigKubeconfigDir(config.kubeconfigDir); });
+    load.catch(error => {
+      if (current) setConfigError(error?.response?.data?.error ?? error?.message ?? "加载平台配置失败");
+    }).finally(() => {
+      if (current) setConfigLoading(false);
+    });
+    return () => { current = false; };
+  }, [configModalOpen, configActiveTab]);
 
-  useEffect(() => {
-    if (configActiveTab !== "combos") {
-      setConfigClusterPickOpen(false);
+  const saveComboAlias = async (id: string, alias: string) => {
+    setConfigError(null);
+    setConfigSaving(true);
+    try {
+      setClusterCombos(await updateClusterComboAlias(id, alias));
+      setComboAliasDrafts(prev => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setToastMessage(alias ? "别名已保存" : "别名已清除");
+    } catch (error: any) {
+      setConfigError(error?.response?.data?.error ?? error?.message ?? "更新别名失败");
+    } finally {
+      setConfigSaving(false);
     }
-  }, [configActiveTab]);
+  };
 
   const configClusterPickFiltered = useMemo(() => {
     const k = configClusterSearchKeyword.trim().toLowerCase();
@@ -979,8 +1006,8 @@ export const App: React.FC = () => {
     });
   }, [clusters, configClusterSearchKeyword]);
 
-  const clusterComboDropdownFiltered = useMemo(() => {
-    const k = clusterSearchKeyword.trim().toLowerCase();
+  const filterCombos = useCallback((keyword: string) => {
+    const k = keyword.trim().toLowerCase();
     return clusterCombos.filter((combo) => {
       if (!k) return true;
       const cluster = clusters.find((c) => c.id === combo.clusterId);
@@ -990,7 +1017,9 @@ export const App: React.FC = () => {
         .toLowerCase();
       return text.includes(k);
     });
-  }, [clusterCombos, clusters, clusterSearchKeyword]);
+  }, [clusterCombos, clusters]);
+  const clusterComboDropdownFiltered = useMemo(() => filterCombos(clusterSearchKeyword), [filterCombos, clusterSearchKeyword]);
+  const configCombos = useMemo(() => filterCombos(comboSearchKeyword), [filterCombos, comboSearchKeyword]);
 
   // 切换作用域时清除原列表，避免新请求完成前用旧行发起操作。底栏保留各自的目标。
   const clearScopeData = useCallback(() => {
@@ -1924,7 +1953,9 @@ export const App: React.FC = () => {
       sort();
       listPane.current?.scrollTo(0, 0);
     }}>
-      <span aria-hidden>⚠</span>{message}
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <circle cx="12" cy="12" r="9" /><path d="M12 6v8m0 2v2" />
+      </svg>{message}
     </button>
   );
 
@@ -3439,7 +3470,8 @@ export const App: React.FC = () => {
           key={toastMessage}
           style={{
             position: "fixed",
-            top: 56,
+            bottom: 24,
+            pointerEvents: "none",
             left: "50%",
             transform: "translateX(-50%)",
             padding: "6px 14px",
@@ -3685,7 +3717,7 @@ export const App: React.FC = () => {
           await ac.onConfirm(reason);
         }}
       />
-      <header
+      <header className="wl-workbench-header"
         style={{
           flexShrink: 0,
           borderBottom: "1px solid var(--wl-border-subtle)",
@@ -3730,7 +3762,9 @@ export const App: React.FC = () => {
               onClick={openScopeMenu}
             >
               <span>{scopeLabel}</span>
-              <span aria-hidden>▾</span>
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
+                <path d="m3 6 5 5 5-5" />
+              </svg>
             </button>
             {effectiveComboId && effectiveScopeAccessRole && (
               <span
@@ -3835,6 +3869,7 @@ export const App: React.FC = () => {
                 className="wl-header-settings-action wl-header-settings-action--soft"
                 title="权限配置"
                 aria-label="权限配置"
+                aria-expanded={accessMenuOpen}
                 onClick={() => {
                   setAccessGearSpinning(true);
                   setAccessMenuOpen((o) => !o);
@@ -3853,6 +3888,7 @@ export const App: React.FC = () => {
                 <DropdownMenuPortal
                   onClose={() => setAccessMenuOpen(false)}
                   triggerRef={accessMenuTriggerRef}
+                  surfaceClassName="wl-settings-menu"
                   align="right"
                   surfaceStyle={{ padding: 4, minWidth: 160 }}
                 >
@@ -3901,6 +3937,7 @@ export const App: React.FC = () => {
                 className="wl-header-settings-action"
                 title="平台配置"
                 aria-label="平台配置"
+                aria-expanded={platformMenuOpen}
                 onClick={() => {
                   setPlatformGearSpinning(true);
                   setPlatformMenuOpen((o) => !o);
@@ -3928,6 +3965,7 @@ export const App: React.FC = () => {
                 <DropdownMenuPortal
                   onClose={() => setPlatformMenuOpen(false)}
                   triggerRef={platformMenuTriggerRef}
+                  surfaceClassName="wl-settings-menu"
                   align="right"
                   surfaceStyle={{ padding: 4, minWidth: 180 }}
                 >
@@ -3937,11 +3975,8 @@ export const App: React.FC = () => {
                     onClick={() => {
                       setPlatformMenuOpen(false);
                       setConfigActiveTab("kubeconfig");
+                      setConfigKubeconfigDir("");
                       setConfigModalOpen(true);
-                      setConfigError(null);
-                      fetchConfig()
-                        .then((c) => setConfigKubeconfigDir(c.kubeconfigDir))
-                        .catch(() => setConfigKubeconfigDir(""));
                     }}
                     style={{
                       ...menuItemStyleForDropdown,
@@ -3953,22 +3988,10 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     className="wl-menu-item"
-                    onClick={async () => {
+                    onClick={() => {
                       setPlatformMenuOpen(false);
                       setConfigActiveTab("combos");
                       setConfigModalOpen(true);
-                      setConfigError(null);
-                      if (clusterCombos.length === 0) {
-                        setClusterCombosLoading(true);
-                      }
-                      try {
-                        const items = await fetchClusterCombos();
-                        setClusterCombos(items);
-                      } catch (e: any) {
-                        setConfigError(e?.message || "加载作用域列表失败");
-                      } finally {
-                        setClusterCombosLoading(false);
-                      }
                     }}
                     style={{
                       ...menuItemStyleForDropdown,
@@ -4004,59 +4027,38 @@ export const App: React.FC = () => {
 
       {configModalOpen && (
         <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            backgroundColor: "rgba(0,0,0,0.6)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 100,
-          }}
+          className="wl-platform-overlay"
+          style={{ zIndex: Z_INDEX.dropdownBackdrop - 1 }}
           onClick={() => !configSaving && setConfigModalOpen(false)}
         >
           <div
-            style={{
-              backgroundColor: "var(--wl-bg-elevated)",
-              border: "1px solid var(--wl-border-sidebar)",
-              borderRadius: 8,
-              padding: 20,
-              minWidth: 520,
-              maxWidth: "90vw",
-            }}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="wl-platform-title"
+            className={`wl-settings wl-platform wl-platform--${configActiveTab}`}
             onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
-              <h3 style={{ margin: 0, fontSize: 16 }}>
+            <div className="wl-settings-heading">
+              <h3 id="wl-platform-title">
                 平台配置 · {configActiveTab === "kubeconfig" ? "kubeconfig 存放目录" : "集群作用域设置"}
               </h3>
               {configActiveTab === "combos" && (
-                <button
-                  type="button"
-                  disabled={configSaving}
-                  onClick={() => setConfigModalOpen(false)}
-                  style={{
-                    padding: "5px 9px",
-                    borderRadius: 6,
-                    border: "1px solid var(--wl-border-subtle)",
-                    background: "var(--wl-bg-elevated)",
-                    color: "var(--wl-text-primary)",
-                    cursor: "pointer",
-                    fontSize: 12,
-                  }}
-                >
+                <button type="button" disabled={configSaving} onClick={() => setConfigModalOpen(false)}>
                   关闭
                 </button>
               )}
             </div>
+            {configError && <div className="wl-settings-error" role="alert">{configError}</div>}
 
             {configActiveTab === "kubeconfig" && (
               <>
-                <label style={{ display: "block", fontSize: 13, color: "var(--wl-text-label)", marginBottom: 6 }}>
+                <label htmlFor="wl-config-dir" style={{ display: "block", fontSize: 13, color: "var(--wl-text-label)", marginBottom: 6 }}>
                   kubeconfig 存放目录（仅支持绝对路径）
                 </label>
                 <input
                   type="text"
+                  id="wl-config-dir"
+                  disabled={configLoading || configSaving}
                   value={configKubeconfigDir}
                   onChange={(e) => setConfigKubeconfigDir(e.target.value)}
                   placeholder="填写绝对路径，例如 /var/lib/cloudscope/kubeconfigs"
@@ -4072,9 +4074,6 @@ export const App: React.FC = () => {
                     marginBottom: 12,
                   }}
                 />
-                {configError && (
-                  <div style={{ color: "#f97373", fontSize: 13, marginBottom: 12 }}>{configError}</div>
-                )}
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
                   <button
                     type="button"
@@ -4093,7 +4092,8 @@ export const App: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    disabled={configSaving}
+                    disabled={configSaving || configLoading}
+                    className="wl-settings-primary"
                     onClick={() => {
                       const dir = configKubeconfigDir.trim();
                       if (!dir) {
@@ -4118,17 +4118,8 @@ export const App: React.FC = () => {
                         })
                         .finally(() => setConfigSaving(false));
                     }}
-                    style={{
-                      padding: "6px 14px",
-                      borderRadius: 6,
-                      border: "1px solid var(--wl-border-strong)",
-                      backgroundColor: "var(--wl-bg-control)",
-                      color: "var(--wl-text-primary)",
-                      cursor: configSaving ? "not-allowed" : "pointer",
-                      fontSize: 13,
-                    }}
                   >
-                    {configSaving ? "保存中…" : "确定"}
+                    {configLoading ? "加载中…" : configSaving ? "保存中…" : "确定"}
                   </button>
                 </div>
               </>
@@ -4136,37 +4127,16 @@ export const App: React.FC = () => {
 
             {configActiveTab === "combos" && (
               <>
-                <div style={{ marginBottom: 12, fontSize: 13, color: "var(--wl-text-label)" }}>
-                  通过预设「集群 + 命名空间」作用域，简化主界面切换操作。
-                </div>
-                <div
-                  style={{
-                    borderRadius: 8,
-                    border: "1px solid var(--wl-border-sidebar)",
-                    padding: 12,
-                    marginBottom: 12,
-                    backgroundColor: "var(--wl-bg-table)",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
-                    <span style={{ fontSize: 13, color: "var(--wl-text-label)" }}>集群选择</span>
-                    <div style={{ position: "relative" }}>
+                <div className="wl-scope-form">
+                  <div className="wl-scope-fields">
+                    <span>集群选择</span>
+                    <div>
                       <button
                         ref={configClusterPickTriggerRef}
                         type="button"
+                        className="wl-cluster-pick"
+                        aria-expanded={configClusterPickOpen}
                         onClick={() => setConfigClusterPickOpen((o) => !o)}
-                        style={{
-                          padding: "6px 10px",
-                          borderRadius: 6,
-                          border: "1px solid var(--wl-border-subtle)",
-                          backgroundColor: "var(--wl-bg-elevated)",
-                          color: "var(--wl-text-primary)",
-                          fontSize: 13,
-                          minWidth: 280,
-                          maxWidth: 420,
-                          textAlign: "left",
-                          cursor: "pointer",
-                        }}
                       >
                         {(() => {
                           if (!comboClusterId) return "请选择集群";
@@ -4180,7 +4150,7 @@ export const App: React.FC = () => {
                       <SearchableDropdownPanelPortal
                         onClose={() => setConfigClusterPickOpen(false)}
                         triggerRef={configClusterPickTriggerRef}
-                        minWidthPx={360}
+                        minWidthPx={Math.min(360, window.innerWidth - 24)}
                         panelStyle={{ maxWidth: "min(92vw, 520px)" }}
                         repositionKey={`${configClusterSearchKeyword}:${configClusterPickFiltered.length}`}
                         autoFocusInputRef={configClusterSearchRef}
@@ -4244,9 +4214,11 @@ export const App: React.FC = () => {
                     >
                       {reloading ? "刷新中..." : "刷新"}
                     </button>
-                    <span style={{ fontSize: 13, color: "var(--wl-text-label)" }}>命名空间</span>
+                    <label htmlFor="wl-combo-namespace">命名空间</label>
                     <input
                       type="text"
+                      id="wl-combo-namespace"
+                      disabled={configSaving}
                       value={comboNamespace}
                       onChange={(e) => setComboNamespace(e.target.value)}
                       placeholder="请填写命名空间"
@@ -4257,14 +4229,17 @@ export const App: React.FC = () => {
                         backgroundColor: "var(--wl-bg-elevated)",
                         color: "var(--wl-text-primary)",
                         fontSize: 13,
-                        minWidth: 180,
+                        minWidth: 0,
                       }}
                     />
                     <button
                       type="button"
-                      disabled={!comboClusterId || !comboNamespace.trim()}
+                      className="wl-settings-primary"
+                      disabled={configLoading || configSaving || !comboClusterId || !comboNamespace.trim()}
                       onClick={async () => {
                         if (!comboClusterId || !comboNamespace.trim()) return;
+                        setConfigError(null);
+                        setConfigSaving(true);
                         try {
                           const list = await addClusterCombo(comboClusterId, comboNamespace.trim(), "");
                           setClusterCombos(list);
@@ -4272,35 +4247,27 @@ export const App: React.FC = () => {
                           setComboNamespace("");
                         } catch (e: any) {
                           setConfigError(e?.response?.data?.error ?? e?.message ?? "添加作用域失败");
+                        } finally {
+                          setConfigSaving(false);
                         }
-                      }}
-                      style={{
-                        padding: "6px 10px",
-                        borderRadius: 6,
-                        border: "1px solid var(--wl-border-strong)",
-                        backgroundColor:
-                          !comboClusterId || !comboNamespace.trim() ? "var(--wl-bg-table)" : "var(--wl-bg-control)",
-                        color: "var(--wl-text-primary)",
-                        cursor:
-                          !comboClusterId || !comboNamespace.trim() ? "not-allowed" : "pointer",
-                        fontSize: 13,
                       }}
                     >
                       添加
                     </button>
                   </div>
                   <div style={{ fontSize: 12, color: "var(--wl-text-muted)" }}>
-                    集群不存在或命名空间无权限时，可先通过“测试”按钮验证。
+                    将集群与命名空间组合为作用域。添加后可通过「测试」验证访问权限。
                   </div>
                 </div>
 
-                <div style={{ marginBottom: 8, display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
-                  <span style={{ fontSize: 13, color: "var(--wl-text-label)" }}>已添加作用域</span>
+                <div className="wl-settings-tools">
+                  <strong>已添加作用域</strong>
+                  <span>{configCombos.length} / {clusterCombos.length}</span>
                   <ClearableSearchInput
                     value={comboSearchKeyword}
                     onChange={setComboSearchKeyword}
                     placeholder="搜索 kubeconfig 文件名 / 命名空间 / 别名 关键字"
-                    style={{ minWidth: 220, flex: 1, maxWidth: 420 }}
+                    style={{ flex: "1 1 220px", maxWidth: 420, marginLeft: "auto" }}
                     inputStyle={{
                       padding: "4px 8px",
                       borderRadius: 6,
@@ -4312,15 +4279,7 @@ export const App: React.FC = () => {
                   />
                 </div>
 
-                <div
-                  style={{
-                    maxHeight: 260,
-                    overflow: "auto",
-                    borderRadius: 6,
-                    border: "1px solid var(--wl-border-subtle)",
-                    backgroundColor: "var(--wl-bg-table)",
-                  }}
-                >
+                <div className="wl-settings-table">
                   <table
                     style={{
                       width: "100%",
@@ -4338,175 +4297,143 @@ export const App: React.FC = () => {
                     </colgroup>
                     <thead>
                       <tr>
-                        <th style={{ ...thStyle, position: "sticky", top: 0, backgroundColor: "var(--wl-bg-table)" }}>
+                        <th style={thStyle}>
                           集群 kubeconfig
                         </th>
-                        <th style={{ ...thStyle, position: "sticky", top: 0, backgroundColor: "var(--wl-bg-table)" }}>
+                        <th style={thStyle}>
                           命名空间
                         </th>
-                        <th style={{ ...thStyle, position: "sticky", top: 0, backgroundColor: "var(--wl-bg-table)" }}>
+                        <th style={thStyle}>
                           别名
                         </th>
-                        <th style={{ ...clusterComboActionThStyle, position: "sticky", top: 0, backgroundColor: "var(--wl-bg-table)" }}>
+                        <th style={clusterComboActionThStyle}>
                           操作
                         </th>
                       </tr>
                     </thead>
                     <tbody className="wl-table-body">
-                      {clusterCombosLoading && clusterCombos.length === 0 && (
+                      {configLoading && clusterCombos.length === 0 && (
                         <tr className="wl-table-row">
                           <td colSpan={4} style={{ ...tdStyle, textAlign: "center" }}>
                             加载作用域中…
                           </td>
                         </tr>
                       )}
-                      {clusterCombos
-                          .filter((combo) => {
-                            const k = comboSearchKeyword.trim().toLowerCase();
-                            if (!k) return true;
-                            const cluster = clusters.find((c) => c.id === combo.clusterId);
-                            const fileName = cluster?.filePath.replace(/^.*[/\\]/, "") || "";
-                            const text = [
-                              cluster?.name,
-                              fileName,
-                              combo.namespace,
-                              combo.alias,
-                            ]
-                              .join(" ")
-                              .toLowerCase();
-                            return text.includes(k);
-                          })
-                          .map((combo) => {
-                            const cluster = clusters.find((c) => c.id === combo.clusterId);
-                            const fileName = cluster?.filePath.replace(/^.*[/\\]/, "") || "";
-                            const aliasDraft = comboAliasDrafts[combo.id] ?? combo.alias ?? "";
-                            return (
-                              <tr key={combo.id} className="wl-table-row">
-                                <td style={tdStyle}>
-                                  {cluster ? (
-                                    <>
-                                      <div style={clusterComboTextEllipsisStyle} title={cluster.name}>{cluster.name}</div>
-                                      <div
-                                        style={{ ...clusterComboTextEllipsisStyle, fontSize: 11, color: "var(--wl-text-muted)" }}
-                                        title={fileName}
-                                      >
-                                        {fileName}
-                                      </div>
-                                    </>
-                                  ) : (
-                                    <span style={{ color: "#f97373" }}>集群未找到：{combo.clusterId}</span>
-                                  )}
-                                </td>
-                                <td style={{ ...tdStyle, whiteSpace: "nowrap" }} title={combo.namespace}>{combo.namespace}</td>
-                                <td style={clusterComboAliasCellStyle}>
-                                  <div style={clusterComboAliasControlsStyle}>
-                                    <input
-                                      type="text"
-                                      value={aliasDraft}
-                                      onChange={(e) =>
-                                        setComboAliasDrafts((prev) => ({
-                                          ...prev,
-                                          [combo.id]: e.target.value,
-                                        }))
+                      {configCombos.map((combo) => {
+                        const cluster = clusters.find((c) => c.id === combo.clusterId);
+                        const fileName = cluster?.filePath.replace(/^.*[/\\]/, "") || "";
+                        const aliasDraft = comboAliasDrafts[combo.id] ?? combo.alias ?? "";
+                        return (
+                          <tr key={combo.id} className="wl-table-row">
+                            <td style={tdStyle}>
+                              {cluster ? (
+                                <>
+                                  <div style={clusterComboTextEllipsisStyle} title={cluster.name}>{cluster.name}</div>
+                                  <div
+                                    style={{ ...clusterComboTextEllipsisStyle, fontSize: 11, color: "var(--wl-text-muted)" }}
+                                    title={fileName}
+                                  >
+                                    {fileName}
+                                  </div>
+                                </>
+                              ) : (
+                                <span style={{ color: "#f97373" }}>集群未找到：{combo.clusterId}</span>
+                              )}
+                            </td>
+                            <td style={{ ...tdStyle, whiteSpace: "normal", overflowWrap: "anywhere" }} title={combo.namespace}>{combo.namespace}</td>
+                            <td style={clusterComboAliasCellStyle}>
+                              <div style={clusterComboAliasControlsStyle}>
+                                <input
+                                  type="text"
+                                  disabled={configSaving}
+                                  aria-label={`${combo.namespace} 的别名`}
+                                  value={aliasDraft}
+                                  onChange={(e) =>
+                                    setComboAliasDrafts((prev) => ({
+                                      ...prev,
+                                      [combo.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="可选：为作用域起个别名"
+                                  style={clusterComboAliasInputStyle}
+                                />
+                                <button
+                                  type="button"
+                                  aria-label={`保存别名 ${combo.namespace}`}
+                                  title="保存别名"
+                                  disabled={configSaving || configLoading}
+                                  onClick={() => void saveComboAlias(combo.id, aliasDraft.trim())}
+                                  style={clusterComboAliasButtonStyle}
+                                >
+                                  保存
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`清除别名 ${combo.namespace}`}
+                                  title="清除别名"
+                                  disabled={configSaving || configLoading}
+                                  onClick={() => void saveComboAlias(combo.id, "")}
+                                  style={clusterComboAliasButtonStyle}
+                                >
+                                  清除
+                                </button>
+                              </div>
+                            </td>
+                            <td style={clusterComboActionTdStyle}>
+                              <div style={clusterComboActionButtonsStyle}>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      const res = await testClusterCombo(combo.id);
+                                      if (res.ok) {
+                                        setToastMessage("测试通过，作用域可用");
+                                      } else {
+                                        setToastMessage(
+                                          `作用域不可用，请删除后重新添加：${res.error || ""}`,
+                                        );
                                       }
-                                      placeholder="可选：为作用域起个别名"
-                                      style={clusterComboAliasInputStyle}
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        try {
-                                          const list = await updateClusterComboAlias(combo.id, aliasDraft.trim());
-                                          setClusterCombos(list);
-                                          setToastMessage("别名已保存");
-                                        } catch (e: any) {
-                                          setConfigError(
-                                            e?.response?.data?.error ?? e?.message ?? "保存别名失败",
-                                          );
-                                        }
-                                      }}
-                                      style={clusterComboAliasButtonStyle}
-                                    >
-                                      ✓
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        try {
-                                          const list = await updateClusterComboAlias(combo.id, "");
-                                          setClusterCombos(list);
-                                          setComboAliasDrafts((prev) => {
-                                            const next = { ...prev };
-                                            delete next[combo.id];
-                                            return next;
-                                          });
-                                          setToastMessage("别名已清除");
-                                        } catch (e: any) {
-                                          setConfigError(
-                                            e?.response?.data?.error ?? e?.message ?? "清除别名失败",
-                                          );
-                                        }
-                                      }}
-                                      style={clusterComboAliasButtonStyle}
-                                    >
-                                      ✕
-                                    </button>
-                                  </div>
-                                </td>
-                                <td style={clusterComboActionTdStyle}>
-                                  <div style={clusterComboActionButtonsStyle}>
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        try {
-                                          const res = await testClusterCombo(combo.id);
-                                          if (res.ok) {
-                                            setToastMessage("测试通过，作用域可用");
-                                          } else {
-                                            setToastMessage(
-                                              `作用域不可用，请删除后重新添加：${res.error || ""}`,
-                                            );
-                                          }
-                                        } catch (e: any) {
-                                          setToastMessage(
-                                            `作用域不可用，请删除后重新添加：${
-                                              e?.response?.data?.error ?? e?.message ?? ""
-                                            }`,
-                                          );
-                                        }
-                                      }}
-                                      style={clusterComboActionButtonStyle}
-                                    >
-                                      测试
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        try {
-                                          const list = await deleteClusterComboApi(combo.id);
-                                          setClusterCombos(list);
-                                          setToastMessage("作用域已删除");
-                                        } catch (e: any) {
-                                          setToastMessage(
-                                            `删除失败：${
-                                              e?.response?.data?.error ?? e?.message ?? "未知错误"
-                                            }`,
-                                          );
-                                        }
-                                      }}
-                                      style={clusterComboActionButtonStyle}
-                                    >
-                                      删除
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                      {!clusterCombosLoading && clusterCombos.length === 0 && (
+                                    } catch (e: any) {
+                                      setToastMessage(
+                                        `作用域不可用，请删除后重新添加：${
+                                          e?.response?.data?.error ?? e?.message ?? ""
+                                        }`,
+                                      );
+                                    }
+                                  }}
+                                  style={clusterComboActionButtonStyle}
+                                >
+                                  测试
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={configLoading || configSaving}
+                                  onClick={async () => {
+                                    setConfigError(null);
+                                    setConfigSaving(true);
+                                    try {
+                                      const list = await deleteClusterComboApi(combo.id);
+                                      setClusterCombos(list);
+                                      setToastMessage("作用域已删除");
+                                    } catch (e: any) {
+                                      setConfigError(e?.response?.data?.error ?? e?.message ?? "删除失败");
+                                    } finally {
+                                      setConfigSaving(false);
+                                    }
+                                  }}
+                                  style={{ ...clusterComboActionButtonStyle, color: "var(--wl-pill-danger-text)" }}
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {!configLoading && configCombos.length === 0 && (
                         <tr className="wl-table-row">
                           <td colSpan={4} style={{ ...tdStyle, textAlign: "center" }}>
-                            暂未添加任何作用域
+                            {clusterCombos.length ? "没有匹配的作用域" : "暂未添加任何作用域"}
                           </td>
                         </tr>
                       )}
@@ -4563,7 +4490,7 @@ export const App: React.FC = () => {
         </div>
 
         <ListAgeProvider clock={serverClockSnapshot} now={appTick ? listAgeNow : undefined} active={listAgeTickActive}>
-        <main
+        <main className="wl-workbench"
           style={{
             flex: 1,
             minWidth: 0,
@@ -4593,24 +4520,19 @@ export const App: React.FC = () => {
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    gap: 12,
+                    gap: 8,
                     marginBottom: 8,
                     flexWrap: "wrap",
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                    <h3 style={{ fontSize: 15, margin: 0 }}>
-                      {viewTitle[currentView]}
-                      {currentView !== "nodes" && (
-                        effectiveNamespace && effectiveNamespace !== ""
-                          ? ` · ${effectiveNamespace}`
-                          : " · 所有命名空间"
-                      )}{" "}
-                      /{" "}
-                      {visibleCount}
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <h3 className="wl-resource-title">
+                      <strong>{viewTitle[currentView]}</strong>
+                      {currentView !== "nodes" && <span>· {effectiveNamespace || "所有命名空间"}</span>}
+                      <span className="wl-resource-count">{visibleCount}</span>
                     </h3>
-                    {effectiveClusterId && <span role="status" style={{ fontSize: 12, color: "var(--wl-text-secondary)" }}>
-                      {syncState === "实时同步" ? "● " : ""}{syncState}
+                    {effectiveClusterId && <span role="status" className="wl-sync">
+                      {syncState === "实时同步" && <span>● </span>}{syncState}
                       {syncState === "正在重连" && lastSync && ` · 上次连接 ${new Date(lastSync).toLocaleTimeString()}`}
                     </span>}
                     {activeSort?.active && <ResourceJumpChip label="恢复默认排序" onClick={activeSort.reset} />}
@@ -4668,17 +4590,13 @@ export const App: React.FC = () => {
                             setNodesListNonce((n) => n + 1);
                           }
                         }}
-                        style={{
-                          padding: "4px 10px",
-                          borderRadius: 6,
-                          border: "1px solid var(--wl-border-strong)",
-                          backgroundColor: "var(--wl-bg-control)",
-                          color: "var(--wl-text-primary)",
-                          cursor: "pointer",
-                          fontSize: 12,
-                        }}
+                        className="wl-refresh"
                         title="仅重新拉取当前列表，不影响另一资源类型的缓存"
                       >
+                        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none"
+                          stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M21 4v6h-6M21 10a9 9 0 1 0 0 5" />
+                        </svg>
                         刷新列表
                       </button>
                     )}
@@ -4927,9 +4845,10 @@ export const App: React.FC = () => {
                               ? "按 Node 名称过滤"
                               : "按 Name 关键字过滤"
                     }
-                    style={{ minWidth: 160 }}
+                    className="wl-list-search"
+                    style={{ flex: "1 0 160px", maxWidth: "min(100%, 260px)" }}
                     inputStyle={{
-                      padding: "4px 8px",
+                      padding: "7px 8px 7px 30px",
                       borderRadius: 6,
                       border: "1px solid var(--wl-border-subtle)",
                       backgroundColor: "var(--wl-bg-table)",
@@ -4954,9 +4873,9 @@ export const App: React.FC = () => {
                   : "当前列表未找到目标资源，可能已删除。"}
               </div>
             )}
-          <div ref={listPane}
+          <div ref={listPane} className={activeClusterId ? "wl-list-pane" : undefined}
             style={{
-              flex: 1,
+              flex: activeClusterId ? "0 1 auto" : 1,
               minHeight: 0,
               overflowY: "auto",
               overflowX: "auto",
@@ -5312,6 +5231,7 @@ export const App: React.FC = () => {
               right: 0,
               bottom: 0,
               width: `${Math.round(describeWidthRatio * 100)}vw`,
+              boxShadow: "var(--wl-shadow-modal)",
               backgroundColor: "var(--wl-bg-table)",
               borderLeft: "1px solid var(--wl-border-sidebar)",
               pointerEvents: "auto",
@@ -5350,7 +5270,7 @@ export const App: React.FC = () => {
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                backgroundColor: "var(--wl-bg-table)",
+                background: "var(--wl-panel-header)",
               }}
             >
               <div style={{ display: "flex", flexDirection: "column" }}>

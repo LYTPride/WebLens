@@ -22,11 +22,15 @@
 - **主题切换**：`web/src/components/ThemeToggleButton.tsx`，太阳 / 月亮线条 icon，交叉淡入淡出。
 - **平台配置** 仅管理员可见。悬停时仅齿轮图标提亮。点击后依次显示「kubeconfig目录」「集群设置」「关于系统」。相邻菜单项之间使用 1px 实线分隔，颜色取自 `var(--wl-border-subtle)`，随明暗主题切换。末项不加底线。
 
+## 权限与平台配置
+
+两类弹窗共用 `web/src/theme/settings.css`。输入框和下拉按钮的焦点框向内绘制，避免滚动容器裁掉边缘。下拉列表通过 `scrollbar-gutter: stable both-edges` 在两侧预留等宽空间，使选项高亮保持居中。
+
 ## 左侧导航与顶栏对齐
 
 - 顶栏品牌右侧的按钮控制左侧导航展开和收起。导航右缘仅保留直线分隔，收起后不占宽度。
 - 桌面端品牌区宽度取侧栏宽度 `--wl-sidebar-nav-w` 与列表边距 `--wl-list-inset` 之和，使作用域选择器与展开侧栏时的列表标题、表格左边线对齐。窄屏优先保留作用域可用空间。
-- **资源项 hover**：可点击项使用 `button.wl-sidebar-resource-item`（分组标题仅为文案 `div`，无该类）。Hover 背景为 `var(--wl-menu-item-hover)`（深色主题下与 `var(--wl-bg-row-hover)` 区分于侧栏底色，避免「看不见 hover」）；激活项为 `wl-sidebar-resource-item--active`，优先级高于 hover。
+- 侧栏资源按钮 `button.wl-sidebar-resource-item` 保持单行。选中项用左侧强调线、底色和中等字重区分。调整字号或间距时，检查出现滚动条后 **Persistent Volume Claims** 在悬停、选中和移出时均完整可见，行高保持一致。
 - **v1 隐藏入口**：`web/src/utils/v1HiddenViews.ts` 中的 `V1_HIDDEN_VIEWS` 用于侧栏过滤与视图回退；当前 **Nodes** 等入口可按需隐藏，**业务逻辑与 API 仍保留**，恢复时从集合中移除即可。
 
 ## 全局按钮与底栏标签 hover

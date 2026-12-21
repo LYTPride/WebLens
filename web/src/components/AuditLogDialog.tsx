@@ -37,12 +37,14 @@ export const AuditLogDialog: React.FC<AuditLogDialogProps> = ({ open, content, o
         aria-modal
         aria-labelledby="wl-audit-log-title"
         style={{
-          width: 560,
+          width: 640,
+          maxHeight: "92vh",
+          overflow: "auto",
           maxWidth: "92vw",
           padding: 20,
           borderRadius: 10,
           border: "1px solid var(--wl-border-strong)",
-          backgroundColor: "var(--wl-bg-modal)",
+          background: "var(--wl-panel-header)",
           boxShadow: "var(--wl-shadow-modal)",
         }}
         onClick={(event) => event.stopPropagation()}
@@ -66,7 +68,8 @@ export const AuditLogDialog: React.FC<AuditLogDialogProps> = ({ open, content, o
             backgroundColor: "var(--wl-bg-input)",
             color: "var(--wl-text-primary)",
             fontSize: 13,
-            lineHeight: 1.65,
+            lineHeight: 1.75,
+            boxShadow: "inset 3px 0 var(--wl-ink)",
           }}
         >
           {content}
