@@ -33,6 +33,11 @@
 - 侧栏资源按钮 `button.wl-sidebar-resource-item` 保持单行。选中项用左侧强调线、底色和中等字重区分。调整字号或间距时，检查出现滚动条后 **Persistent Volume Claims** 在悬停、选中和移出时均完整可见，行高保持一致。
 - **v1 隐藏入口**：`web/src/utils/v1HiddenViews.ts` 中的 `V1_HIDDEN_VIEWS` 用于侧栏过滤与视图回退；当前 **Nodes** 等入口可按需隐藏，**业务逻辑与 API 仍保留**，恢复时从集合中移除即可。
 
+## 行操作按钮与卡片滚动条
+
+- 资源主表和展开子表共用 `.wl-table-menu-trigger`。默认显示浅色填充和圆形边框，悬停时加深轮廓，键盘聚焦时显示外圈。菜单展开期间，`.wl-table-row--menu-open` 让按钮保持主题强调色填充，鼠标移入菜单后仍可辨认操作行。
+- `web/src/global.css` 将滚动轨道设为透明。支持 `::-webkit-scrollbar` 的浏览器在横纵轨道两端各留出 6px，避免滑块碰到卡片圆角。其他浏览器使用标准细滚动条。检查深浅主题时，将长列表分别滚动到顶部和底部，确认两侧圆角完整。
+
 ## 全局按钮与底栏标签 hover
 
 - **原生 `button` 默认 hover**：`global.css` 对绝大多数未单独设计 hover 的按钮使用 **`inset` 叠层**，颜色变量 **`--wl-btn-overlay-hover`**（在 `tokens.css` 中按主题定义）；已有专用样式的按钮通过选择器排除（如 `.wl-menu-item`、`.wl-sidebar-resource-item`、`.wl-pod-menu-trigger`、**`.wl-bulk-btn`** 等）。需关闭叠层时可加 class **`wl-btn--no-hover-overlay`**。确认/输入弹窗主操作按钮使用 **`wl-confirm-btn-primary` / `wl-confirm-btn-danger`** 等单独提亮，避免叠层压在饱和色上发灰。

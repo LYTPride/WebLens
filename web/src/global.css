@@ -63,10 +63,12 @@ textarea:focus-visible {
   }
 }
 
-/* Dark, slim scrollbars to match overall UI */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--wl-scrollbar-thumb) var(--wl-scrollbar-track);
+/* 透明轨道保留卡片圆角。支持滚动条伪元素时，避免标准属性覆盖滑块间距。 */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wl-scrollbar-thumb) transparent;
+  }
 }
 
 *::-webkit-scrollbar {
@@ -74,12 +76,23 @@ textarea:focus-visible {
   height: 8px;
 }
 
-*::-webkit-scrollbar-track {
-  background: var(--wl-scrollbar-track);
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-track:vertical {
+  margin-block: 6px;
+}
+
+*::-webkit-scrollbar-track:horizontal {
+  margin-inline: 6px;
 }
 
 *::-webkit-scrollbar-thumb {
   background-color: var(--wl-scrollbar-thumb);
+  background-clip: padding-box;
+  border: 1px solid transparent;
   border-radius: 999px;
 }
 
@@ -400,27 +413,29 @@ th.wl-table-select-th input[type="checkbox"] {
   border-radius: 6px;
 }
 
-/* 三点按钮：Pods / Deployments 统一（保留旧 class 别名） */
+/* 资源主表与展开子表共用的行操作按钮 */
 .wl-pod-menu-trigger,
 .wl-table-menu-trigger {
-  background-color: transparent;
-  color: var(--wl-text-table-header);
+  background-color: color-mix(in srgb, var(--wl-ink) 9%, var(--wl-bg-table));
+  color: color-mix(in srgb, var(--wl-ink) 55%, var(--wl-text-heading));
+  font-weight: 700;
   transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-  border: 1px solid var(--wl-border-subtle);
+  border: 1px solid color-mix(in srgb, var(--wl-ink) 32%, var(--wl-border-strong));
 }
-.wl-pod-menu-trigger:hover,
-.wl-table-menu-trigger:hover {
-  background-color: var(--wl-menu-item-hover);
-  color: var(--wl-text-heading);
-  border-color: var(--wl-border-strong);
+:is(.wl-pod-menu-trigger, .wl-table-menu-trigger):hover:where(:enabled) {
+  background-color: color-mix(in srgb, var(--wl-ink) 17%, var(--wl-bg-table));
+  color: var(--wl-ink);
+  border-color: var(--wl-ink);
 }
-.wl-pod-menu-trigger:active,
-.wl-table-menu-trigger:active {
-  background-color: var(--wl-bg-control);
+.wl-table-row--menu-open .wl-table-menu-trigger,
+:is(.wl-pod-menu-trigger, .wl-table-menu-trigger):active:where(:enabled) {
+  background-color: var(--wl-ink);
+  border-color: var(--wl-ink);
+  color: var(--wl-bg-table);
 }
 .wl-table-menu-trigger:focus-visible,
 .wl-pod-menu-trigger:focus-visible {
-  outline: 2px solid var(--wl-accent-sky);
+  outline: 2px solid var(--wl-ink);
   outline-offset: 2px;
 }
 
