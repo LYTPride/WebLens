@@ -37,6 +37,7 @@ import type { Pod } from "../api";
 import { CopyIcon } from "./icons/CopyIcon";
 import { ResourceJumpChip } from "./ResourceJumpChip";
 import { ResourceNameWithCopy } from "./ResourceNameWithCopy";
+import { ResourceRowMenuItem } from "./ResourceRowMenu";
 import { DropdownMenuPortal } from "./DropdownMenuPortal";
 
 const SERVICE_COLUMN_KEYS = [
@@ -99,16 +100,6 @@ const tdStyle: React.CSSProperties = {
   padding: "8px 10px",
   borderBottom: "1px solid var(--wl-border-table-row)",
   fontSize: 13,
-};
-
-const menuItemStyleForDropdown: React.CSSProperties = {
-  display: "block",
-  width: "100%",
-  padding: "8px 12px",
-  border: "none",
-  cursor: "pointer",
-  fontSize: 13,
-  textAlign: "left",
 };
 
 export type ServicesListTableProps = {
@@ -418,6 +409,7 @@ export function ServicesListTable({
                       ref={isMenuOpen ? menuTriggerRef : undefined}
                       type="button"
                       className="wl-table-menu-trigger"
+                      aria-expanded={isMenuOpen}
                       disabled={rowBusy || !effectiveClusterId}
                       onClick={() => setMenuOpenKey(isMenuOpen ? null : menuKey)}
                       style={{
@@ -441,27 +433,22 @@ export function ServicesListTable({
                       onClose={() => setMenuOpenKey(null)}
                       triggerRef={menuTriggerRef}
                       align="right"
-                      surfaceStyle={{ padding: "4px 0", minWidth: 160 }}
+                      surfaceClassName="wl-row-menu"
                     >
-                      <button
-                        type="button"
-                        className="wl-menu-item"
-                        style={menuItemStyleForDropdown}
+                      <ResourceRowMenuItem
+                        icon="edit"
                         disabled={rowBusy}
                         onClick={() => {
                           setMenuOpenKey(null);
                           actions.current.openEditTab(svc);
                         }}
                       >
-                        <span style={{ marginRight: 8 }}>✎</span> {canWrite ? "Edit" : "View YAML"}
-                      </button>
-                      <button
-                        type="button"
-                        className="wl-menu-item wl-menu-item-danger"
-                        style={{
-                          ...menuItemStyleForDropdown,
-                          display: canWrite ? undefined : "none",
-                        }}
+                        {canWrite ? "Edit" : "View YAML"}
+                      </ResourceRowMenuItem>
+                      <ResourceRowMenuItem
+                        icon="delete"
+                        danger
+                        hidden={!canWrite}
                         disabled={rowBusy || !effectiveClusterId}
                         onClick={() => {
                           setMenuOpenKey(null);
@@ -490,8 +477,8 @@ export function ServicesListTable({
                           });
                         }}
                       >
-                        <span style={{ marginRight: 8 }}>🗑</span> Delete
-                      </button>
+                        Delete
+                      </ResourceRowMenuItem>
                     </DropdownMenuPortal>
                     )}
                   </div>

@@ -28,7 +28,7 @@
 
 ## 左侧导航与顶栏对齐
 
-- 顶栏品牌右侧的按钮控制左侧导航展开和收起。导航右缘仅保留直线分隔，收起后不占宽度。
+- 顶栏品牌右侧的按钮控制左侧导航展开和收起。按钮的 `aria-expanded` 只表达导航状态，悬停时仅提亮图标。导航右缘仅保留直线分隔，收起后不占宽度。
 - 桌面端品牌区宽度取侧栏宽度 `--wl-sidebar-nav-w` 与列表边距 `--wl-list-inset` 之和，使作用域选择器与展开侧栏时的列表标题、表格左边线对齐。窄屏优先保留作用域可用空间。
 - 侧栏资源按钮 `button.wl-sidebar-resource-item` 保持单行。选中项用左侧强调线、底色和中等字重区分。调整字号或间距时，检查出现滚动条后 **Persistent Volume Claims** 在悬停、选中和移出时均完整可见，行高保持一致。
 - **v1 隐藏入口**：`web/src/utils/v1HiddenViews.ts` 中的 `V1_HIDDEN_VIEWS` 用于侧栏过滤与视图回退；当前 **Nodes** 等入口可按需隐藏，**业务逻辑与 API 仍保留**，恢复时从集合中移除即可。
@@ -41,6 +41,7 @@
 ## 全局按钮与底栏标签 hover
 
 - **原生 `button` 默认 hover**：`global.css` 对绝大多数未单独设计 hover 的按钮使用 **`inset` 叠层**，颜色变量 **`--wl-btn-overlay-hover`**（在 `tokens.css` 中按主题定义）；已有专用样式的按钮通过选择器排除（如 `.wl-menu-item`、`.wl-sidebar-resource-item`、`.wl-pod-menu-trigger`、**`.wl-bulk-btn`** 等）。需关闭叠层时可加 class **`wl-btn--no-hover-overlay`**。确认/输入弹窗主操作按钮使用 **`wl-confirm-btn-primary` / `wl-confirm-btn-danger`** 等单独提亮，避免叠层压在饱和色上发灰。
+- **面板动效**由 `PanelTransition.tsx` 和 `global.css` 管理。工作区沿纵轴、Describe 沿横轴移动。关闭时通过 `inert` 禁止退场内容继续响应输入，动画结束后卸载。最小化保留标签实例和 Shell 连接。开启「减少动态效果」时跳过滑动。
 - **底部标签栏（Shell / Logs / YAML）**：`BottomPanel.tsx` 中每个标签为 **`div.wl-bottom-panel-tab`**，激活为 **`wl-bottom-panel-tab--active`**；hover 与全局按钮共用 **`--wl-btn-overlay-hover`** 叠层，激活态使用 **`var(--wl-bg-control)`**，层次为 active > hover > normal，不改变边框宽度以免布局抖动。
 - **底部标签「内容区」布局**：每个标签对应的内容容器为 **纵向 flex**（`flexDirection: "column"` + `minWidth: 0`），使 Shell / Logs / YAML 等在**横向**上被 stretch 铺满底栏宽度；若误用默认横向 flex，Logs 等子树会只占据内容宽度而出现右侧留白（修复说明见 `doc/dev/changelog.md`「底部工作区：Logs 标签页横向铺满」）。
 

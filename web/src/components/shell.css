@@ -1,0 +1,186 @@
+.wl-shell-workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.wl-shell-workspace svg { flex: none; }
+.wl-shell-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 40px;
+  padding: 0 10px;
+  background: var(--wl-panel-header);
+  border-bottom: 1px solid var(--wl-border-sidebar);
+  color: var(--wl-text-heading);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.wl-shell-header > svg, .wl-file-crumbs [aria-current] { color: var(--wl-ink); }
+.wl-shell-target, .wl-file-name span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wl-shell-target, .wl-shell-status {
+  color: var(--wl-text-secondary);
+  font-size: 12px;
+}
+.wl-shell-status { display: inline-flex; align-items: center; gap: 6px; }
+.wl-shell-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 10%, transparent);
+}
+.wl-shell-status[data-state="已连接"] { color: var(--wl-status-success-text); }
+.wl-shell-status[data-state="连接异常"],
+.wl-file-tools .wl-file-delete:enabled,
+.wl-file-message [role="alert"] { color: var(--wl-status-error-text); }
+.wl-shell-screen { flex: 1; min-height: 0; padding: 8px 4px 4px 10px; }
+.wl-shell-terminal-host { height: 100%; }
+.wl-file-divider {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  touch-action: none;
+  background: var(--wl-bg-workspace);
+  border-inline: 1px solid var(--wl-border-sidebar);
+}
+.wl-file-divider:is(:hover, :active) { background: var(--wl-ink); }
+.wl-file-expand {
+  display: flex;
+  writing-mode: vertical-rl;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  border-left: 1px solid var(--wl-border-sidebar);
+  background: var(--wl-panel-header);
+  color: var(--wl-ink);
+  cursor: pointer;
+  font-size: 12px;
+  letter-spacing: 2px;
+  padding: 6px;
+}
+.wl-file-panel:not([hidden]) {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-width: min(780px, max(50%, 100% - 300px));
+  background: var(--wl-bg-table);
+  container-type: inline-size;
+}
+.wl-files {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-size: 12px;
+}
+.wl-file-navigation, .wl-file-tools, .wl-file-address, .wl-file-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.wl-file-navigation, .wl-file-tools { flex: none; padding: 7px 8px; }
+.wl-file-tools {
+  padding-top: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--wl-border-sidebar);
+}
+.wl-file-tools > span { margin-left: auto; color: var(--wl-ink); }
+.wl-shell-button, .wl-file-tools button, .wl-file-crumbs button, .wl-file-name {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 12px;
+  color: var(--wl-text-primary);
+  cursor: pointer;
+  padding: 0 6px;
+  height: 26px;
+  white-space: nowrap;
+}
+.wl-shell-button, .wl-file-tools button {
+  background-color: var(--wl-bg-control);
+  border-color: var(--wl-border-subtle);
+}
+.wl-shell-button:enabled:hover, .wl-file-tools button:enabled:hover {
+  border-color: var(--wl-border-strong);
+  background-color: var(--wl-tint);
+}
+.wl-shell-button:disabled, .wl-file-tools button:disabled { opacity: .52; cursor: not-allowed; }
+.wl-file-address {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 2px;
+  border-radius: 7px;
+  border: 1px solid var(--wl-border-strong);
+  background: var(--wl-bg-input);
+}
+.wl-file-address:focus-within { border-color: var(--wl-ink); box-shadow: inset 0 0 0 1px var(--wl-ink); }
+.wl-file-crumbs { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; gap: 1px; color: var(--wl-text-muted); }
+.wl-file-crumbs button { max-width: 70%; display: block; overflow: hidden; text-overflow: ellipsis; }
+.wl-file-address .wl-shell-button { border: 0; background: transparent; color: var(--wl-text-secondary); }
+.wl-file-address input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--wl-text-heading);
+  font: 12px ui-monospace, monospace;
+  padding: 0 6px;
+}
+.wl-file-list { flex: 1; min-height: 68px; overflow: auto; }
+.wl-file-list table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+  table-layout: fixed;
+  color: var(--wl-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.wl-file-list :is(th,td) {
+  text-align: left;
+  padding: 0 5px;
+  height: 33px;
+  border-bottom: 1px solid var(--wl-border-table-row);
+}
+.wl-file-list th { position: sticky; top: 0; z-index: 1; background: var(--wl-bg-table-header); }
+.wl-file-list :is(th,td):first-child:not([colspan]) { width: 32px; text-align: center; }
+.wl-file-list th:nth-child(3) { width: 44px; }
+.wl-file-list th:nth-child(4) { width: 74px; }
+.wl-file-list th:nth-child(5) { width: 138px; }
+.wl-file-list tr[data-selected="true"] { background: var(--wl-tint); }
+.wl-file-list .wl-file-message { text-align: center; overflow-wrap: anywhere; padding: 8px; }
+.wl-file-name { width: 100%; padding: 0; text-align: left; vertical-align: middle; }
+span.wl-file-name { cursor: text; }
+span.wl-file-name svg { color: var(--wl-text-muted); }
+button.wl-file-name svg, button.wl-file-name:hover { color: var(--wl-ink); }
+@container (max-width: 455px) {
+  .wl-file-tools button { padding: 0 5px; gap: 3px; }
+  .wl-file-list th:nth-child(5) { width: 84px; }
+  .wl-file-list :is(td,th):nth-child(5) { white-space: normal; }
+}
+@container (max-width: 399px) {
+  .wl-file-tools svg { display: none; }
+  .wl-file-list th:nth-child(3) { width: 34px; }
+  .wl-file-list th:nth-child(4) { width: 60px; }
+  .wl-file-list :is(th, td) { padding-inline: 3px; overflow-wrap: anywhere; }
+  .wl-file-tools > span { display: none; }
+  .wl-file-list table { min-width: 285px; }
+}

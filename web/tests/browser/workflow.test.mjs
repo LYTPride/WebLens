@@ -32,8 +32,33 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
   await page.addInitScript(() => {
     window.shellConnections = new Set();
     window.WebSocket = class {
-      constructor(url) { if (new URL(url).pathname.endsWith("/exec")) window.shellConnections.add(this); }
-      close() { window.shellConnections.delete(this); }
+      static OPEN = 1;
+      sizes = [];
+      input = [];
+      constructor(url) {
+        if (!new URL(url).pathname.endsWith("/exec")) return;
+        window.shellConnections.add(this);
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.();
+          if (new URL(url).searchParams.get("resize") === "v1") this.onmessage?.({ data: "resize-v1" });
+          const bytes = new TextEncoder().encode("测试终端 $ ");
+          this.onmessage?.({ data: bytes.slice(0, 2).buffer });
+          this.onmessage?.({ data: bytes.slice(2).buffer });
+        });
+      }
+      send(data) {
+        if (typeof data === "string") this.input.push(data);
+        else {
+          const size = new DataView(data);
+          this.sizes.push([size.getUint16(0), size.getUint16(2)]);
+        }
+      }
+      close(code = 1000) {
+        this.readyState = 3;
+        window.shellConnections.delete(this);
+        this.onclose?.({ code });
+      }
     };
     window.watches = new Set();
     const fetch = window.fetch.bind(window);
@@ -185,8 +210,28 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
     await page.getByText("checkout", { exact: true }).first().click();
     assert.equal(await page.getByText("checkout-other", { exact: true }).count(), 0);
     await page.getByText(/最近退出.*OOMKilled/).waitFor();
-    await page.getByText("上次实例日志", { exact: true }).first().click();
-    await page.getByText("old-log").waitFor();
+    await t.test("从 Describe 打开日志时抽屉滑出，工作区滑入并支持最小化还原", async () => {
+      await page.evaluate(() => {
+        window.panelSlides = [];
+        document.addEventListener("transitionend", event => {
+          if (event.propertyName === "transform" && event.target.matches(".wl-describe-drawer, .wl-workspace-panel")) {
+            window.panelSlides.push(event.target.className);
+          }
+        });
+      });
+      await page.getByText("上次实例日志", { exact: true }).first().click();
+      await page.getByText("old-log").waitFor();
+      await page.waitForFunction(() => window.panelSlides.includes("wl-workspace-panel"));
+      await page.locator(".wl-describe-drawer").waitFor({ state: "detached" });
+      assert.ok(await page.evaluate(() => window.panelSlides.includes("wl-describe-drawer")));
+      const panel = page.locator(".wl-workspace-panel");
+      const bounds = await panel.boundingBox();
+      await page.getByTitle("最小化", { exact: true }).click();
+      await page.getByText("old-log").waitFor({ state: "hidden" });
+      await page.getByTitle("展开", { exact: true }).click();
+      await page.waitForFunction(() => window.panelSlides.filter(name => name === "wl-workspace-panel").length === 3);
+      assert.deepEqual(await panel.boundingBox(), bounds);
+    });
     await page.getByText("← Events", { exact: true }).click();
     await page.getByText("retrying", { exact: true }).nth(1).waitFor();
     await t.test("同名重建需主动切换，刷新保留排序", async () => {
@@ -445,8 +490,140 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       await page.waitForFunction(() => window.watches.size === 1);
       await page.getByText(/● 实时同步/).waitFor();
     });
-    await t.test("并行 Shell 切换后关闭全部释放连接", async () => {
+    await t.test("行操作高亮等宽，展开容器菜单时一级菜单保持原位", async () => {
+      await page.getByTitle("操作", { exact: true }).first().click();
+      const shell = page.locator(".wl-menu-item").filter({ hasText: "Shell" });
+      await shell.waitFor();
+      const before = await shell.boundingBox();
+      const menu = page.locator(".wl-dropdown-surface--menu").first();
+      const bounds = await menu.boundingBox();
+      assert.ok(Math.abs(before.x - bounds.x - (bounds.x + bounds.width - before.x - before.width)) < 1);
+      await shell.click();
+      const container = page.getByRole("button", { name: "api", exact: true });
+      await container.hover();
+      assert.deepEqual(await shell.boundingBox(), before);
+      const child = await container.boundingBox();
+      assert.ok(child.x + child.width <= bounds.x || child.x >= bounds.x + bounds.width);
+      assert.ok(child.y >= 0 && child.y + child.height <= page.viewportSize().height);
+      await page.locator(".wl-menu-item").filter({ hasText: "Logs" }).hover();
+      await page.getByRole("button", { name: "Logs", expanded: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      assert.ok(await page.getByTitle("操作", { exact: true }).first().evaluate(el => el === document.activeElement));
+      await page.keyboard.press("Enter");
+      await page.locator(".wl-row-menu button:focus").filter({ hasText: "Shell" }).waitFor();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Tab");
+      assert.ok(await container.evaluate(el => el === document.activeElement));
+      await page.keyboard.press("Escape");
+    });
+    await t.test("Shell 同步行列、跨帧中文与断线重连，文件操作跟随当前目录", async () => {
       await page.getByTitle("关闭全部", { exact: true }).click();
+      const entries = [
+        { name: "app", type: "dir", size: -1 },
+        { name: "constructor", type: "file", size: 10 },
+        { name: "__proto__", type: "file", size: 123 },
+      ];
+      let slow;
+      await page.route("**/files?*", async route => {
+        const path = new URL(route.request().url()).searchParams.get("path");
+        if (path === "/app") {
+          slow = route;
+          return;
+        }
+        if (path === "/private") return route.fulfill({ status: 403, json: { error: "目录访问受限" } });
+        return route.fulfill({ json: { path, items: path === "/" ? entries : [] } });
+      });
+      await page.getByTitle("操作", { exact: true }).first().click();
+      await page.locator(".wl-menu-item").filter({ hasText: "Shell" }).click();
+      await page.getByRole("button", { name: "api", exact: true }).click();
+      const screen = page.locator(".wl-shell-screen");
+      await screen.getByText(/测试终端/).first().waitFor();
+      assert.doesNotMatch(await screen.innerText(), /已重连/);
+      await screen.click();
+      await page.keyboard.type("pwd");
+      assert.equal(await page.evaluate(() => [...window.shellConnections][0].input.join("")), "pwd");
+      await page.waitForFunction(() => [...window.shellConnections][0].sizes.length > 0);
+      const width = await page.evaluate(() => [...window.shellConnections][0].sizes.at(-1)[0]);
+      await page.getByTitle("收起文件窗口").click();
+      await page.waitForFunction(n => [...window.shellConnections][0].sizes.at(-1)[0] > n, width);
+      await page.getByTitle("展开文件窗口").click();
+      await page.evaluate(() => [...window.shellConnections][0].close(1011));
+      await page.locator(".wl-shell-status").filter({ hasText: "连接异常" }).waitFor();
+      await page.getByRole("button", { name: "重连", exact: true }).click();
+      await page.locator(".wl-shell-status").filter({ hasText: "已连接" }).waitFor();
+      await screen.getByText(/已重连/).first().waitFor();
+      assert.match(await screen.innerText(), /测试终端/);
+
+      const files = page.locator(".wl-files");
+      const checkbox = files.getByLabel("选择 constructor");
+      assert.equal(await checkbox.isChecked(), false);
+      await checkbox.check();
+      await files.getByRole("button", { name: "重命名" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("textbox").fill("../other");
+      await dialog.getByRole("button", { name: "确定" }).click();
+      await dialog.getByText(/请输入单个有效名称/).waitFor();
+      await dialog.getByRole("button", { name: "取消" }).click();
+
+      const pending = page.waitForRequest(req => new URL(req.url()).searchParams.get("path") === "/app");
+      await files.getByRole("button", { name: "app", exact: true }).click();
+      await pending;
+      const jump = async path => {
+        await files.getByTitle("输入完整路径", { exact: true }).click();
+        await files.getByLabel("目录路径").fill(path);
+        await page.keyboard.press("Enter");
+      };
+      await jump("/private");
+      await files.getByText("目录访问受限").waitFor();
+      await slow.fulfill({ json: { path: "/app", items: entries } });
+      assert.equal(await checkbox.count(), 0);
+      assert.ok(await files.getByRole("button", { name: "上传" }).isDisabled());
+      assert.equal(await files.getByText("空目录").count(), 0);
+      await files.getByTitle("上一级").click();
+      await files.getByLabel("选择 __proto__").check();
+      let partial = true;
+      await page.route("**/files/download?*", route => route.fulfill({
+        headers: { "X-CloudScope-Completion": "v1" }, body: partial ? "partial" : "archiveCloudScope-Tar-Complete",
+      }));
+      await files.getByRole("button", { name: "下载" }).click();
+      await files.getByText(/打包未完成/).waitFor();
+      partial = false;
+      const saved = page.waitForEvent("download");
+      await files.getByRole("button", { name: "下载" }).click();
+      const stream = await (await saved).createReadStream();
+      let bytes = "";
+      for await (const chunk of stream) bytes += chunk.toString();
+      assert.equal(bytes, "archive");
+      const upload = page.waitForRequest("**/files/upload?*");
+      let finishUpload;
+      const writing = new Promise(resolve => { finishUpload = resolve; });
+      await page.route("**/files/upload?*", async route => {
+        await writing;
+        await route.fulfill({ json: {} });
+      });
+      await files.locator('input[type="file"]').setInputFiles({ name: "sample.txt", mimeType: "text/plain", buffer: Buffer.from("test") });
+      await upload;
+      await page.getByTitle("收起文件窗口").click();
+      await page.getByTitle("展开文件窗口").click();
+      await files.getByText(/打包未完成/).waitFor();
+      await files.getByText("sample.txt").waitFor();
+      await jump("/empty");
+      await files.getByText("空目录").waitFor();
+      const refreshed = page.waitForResponse(res => new URL(res.url()).searchParams.get("path") === "/empty");
+      finishUpload();
+      await refreshed;
+      await files.getByText("空目录").waitFor();
+      assert.equal(await checkbox.count(), 0);
+      await page.unroute("**/files/upload?*");
+      await page.evaluate(() => [...window.shellConnections][0].close());
+      await page.locator(".wl-shell-status").filter({ hasText: "已断开" }).waitFor();
+      await page.getByTitle("关闭全部", { exact: true }).click();
+      await page.waitForFunction(() => window.shellConnections.size === 0);
+      await page.unroute("**/files?*");
+      await page.unroute("**/files/download?*");
+    });
+    await t.test("并行 Shell 切换后关闭全部释放连接", async () => {
       for (let i = 0; i < 2; i++) {
         await page.getByTitle("操作", { exact: true }).nth(i).click();
         await page.locator(".wl-menu-item").filter({ hasText: "Shell" }).click();
@@ -456,6 +633,7 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       await page.getByTitle("最小化", { exact: true }).click();
       assert.equal(await page.evaluate(() => window.shellConnections.size), 2);
       await page.getByTitle("展开", { exact: true }).click();
+      await page.waitForFunction(() => document.activeElement.matches(".xterm-helper-textarea"));
       await page.getByTitle("关闭全部", { exact: true }).click();
       await page.waitForFunction(() => window.shellConnections.size === 0);
     });
@@ -542,6 +720,41 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       await page.getByRole("button", { name: "Stateful Sets", exact: true }).click();
       await checkBottom("暂无 StatefulSet");
     });
+    await t.test("Secret 下拉支持长键名、键盘切换及未保存修改确认", async () => {
+      const secret = { metadata: { name: "settings", namespace, uid: "s1", resourceVersion: "1" },
+        type: "Opaque", immutable: false, keyCount: 30 };
+      const keys = Array.from({ length: secret.keyCount }, (_, i) => "field-" + i + "-" + "x".repeat(70));
+      await page.route("**/api/clusters/local/secrets?*", route => route.fulfill({ json: { items: [secret] } }));
+      await page.route("**/secrets/demo/settings/keys", route => route.fulfill({ json: { secret, keys } }));
+      await page.locator("#resource-sidebar").getByText("Secrets", { exact: true }).click();
+      await page.getByRole("button", { name: "操作 Secret settings" }).click();
+      await page.getByRole("button", { name: "更新键值" }).click();
+      const key = page.getByRole("combobox", { name: "键名" });
+      const format = page.getByRole("combobox", { name: "输入格式" });
+      await format.click();
+      await page.getByRole("option", { name: "Base64" }).click();
+      assert.equal(await format.innerText(), "Base64");
+      const input = page.getByPlaceholder("输入新的键值");
+      await input.fill("dGVzdA==");
+      await key.click();
+      await page.getByRole("option", { name: keys[0], exact: true }).click();
+      assert.equal(await input.inputValue(), "dGVzdA==");
+      await key.click();
+      await page.keyboard.press("End");
+      const list = page.getByRole("listbox", { name: "键名" });
+      await list.waitFor();
+      await page.waitForFunction(() => document.querySelector('[role="listbox"]')?.scrollTop > 0);
+      assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await page.keyboard.press("Enter");
+      await page.getByRole("button", { name: "保留修改" }).click();
+      assert.equal(await key.innerText(), keys[0]);
+      assert.equal(await input.inputValue(), "dGVzdA==");
+      await key.click();
+      await page.getByRole("option", { name: keys[1], exact: true }).click();
+      await page.getByRole("button", { name: "放弃修改" }).click();
+      assert.equal(await key.innerText(), keys[1]);
+      assert.equal(await input.inputValue(), "");
+    });
     assert.deepEqual(errors, []);
   } catch (err) {
     console.error(errors, await page.locator("body").innerText({timeout: 1000}).catch(() => "closed"));
@@ -563,6 +776,7 @@ test("登录、跨集群同名日志标签与作用域撤销", async t => {
     window.fetch = (url, init) => {
       const path = new URL(String(url), location.href).pathname;
       if (!path.endsWith("/logs")) return fetch(url, init);
+      window.logContainer = new URL(String(url), location.href).searchParams.get("container");
       const label = "logs-" + path.split("/")[3];
       return Promise.resolve(new Response(new ReadableStream({
         start(controller) {
@@ -581,6 +795,7 @@ test("登录、跨集群同名日志标签与作用域撤销", async t => {
   });
   const scopes = ["alpha", "beta"].map(id => ({ id, clusterId: id, namespace, alias: id, accessRole: "viewer" }));
   const clusters = scopes.map(({ id }) => ({ id, name: id, filePath: "/" + id }));
+  const multiPod = { ...pod, spec: { containers: [...pod.spec.containers, { name: "sidecar" }] } };
   let signedIn = false;
   await page.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname;
@@ -588,9 +803,9 @@ test("登录、跨集群同名日志标签与作用域撤销", async t => {
     if (!signedIn) return route.fulfill({ status: 401, json: { code: "UNAUTHENTICATED" } });
     if (path.startsWith("/api/auth/")) return route.fulfill({ json: { user: { id: 2, username: "tester", role: "user" }, scopes } });
     if (path.endsWith("/watch")) return route.fulfill({ body: "" });
-    if (path.endsWith("/describe")) return route.fulfill({ json: { pod, events: [] } });
+    if (path.endsWith("/describe")) return route.fulfill({ json: { pod: multiPod, events: [] } });
     const items = path === "/api/clusters" ? clusters : path.endsWith("/cluster-combos") ? scopes
-      : path.endsWith("/pods") ? [pod] : path.endsWith("/namespaces") ? [namespace] : [];
+      : path.endsWith("/pods") ? [multiPod] : path.endsWith("/namespaces") ? [namespace] : [];
     await route.fulfill({ json: { items, serverTimeMs: Date.now() } });
   });
   await page.goto(server.resolvedUrls.local[0]);
@@ -615,7 +830,20 @@ test("登录、跨集群同名日志标签与作用域撤销", async t => {
     await page.getByText("checkout", { exact: true }).first().click();
     await page.getByText("当前日志", { exact: true }).first().click();
     await page.getByText("logs-" + id).first().waitFor();
+    const container = page.getByRole("combobox", { name: "容器" });
+    await container.click();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Escape");
+    assert.equal(await container.innerText(), "api");
+    await container.click();
+    await page.getByRole("option", { name: "sidecar" }).click();
+    assert.equal(await container.innerText(), "sidecar");
+    await page.waitForFunction(() => window.logContainer === "sidecar");
     assert.equal(await page.evaluate(() => window.logStreams.size), 1);
+    await page.getByRole("button", { name: "Download", exact: true }).click();
+    await page.getByRole("button", { name: "Visible logs" }).waitFor();
+    await page.getByRole("button", { name: "All logs" }).waitFor();
+    await page.keyboard.press("Escape");
   }
   const tabs = page.locator(".wl-bottom-panel-tab");
   assert.equal(await tabs.count(), 2);

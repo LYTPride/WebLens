@@ -774,14 +774,13 @@ export async function listContainerFiles(
   pod: string,
   container: string,
   path: string,
+  signal?: AbortSignal,
 ): Promise<ListContainerFilesResponse> {
   const res = await api.get<ListContainerFilesResponse>(
     `/api/clusters/${encodeURIComponent(clusterId)}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/files`,
     {
-      params: {
-        container,
-        path,
-      },
+      signal,
+      params: { container, path },
     },
   );
   return res.data;
@@ -843,6 +842,7 @@ export function downloadContainerFilesUrl(
     base,
   );
   url.searchParams.set("container", container);
+  url.searchParams.set("completion", "v1");
   paths.forEach((p) => url.searchParams.append("path", p));
   return url.toString();
 }
@@ -909,25 +909,33 @@ export async function downloadContainerArchiveBlob(
     throw new Error(msg);
   }
 
+  let blob: Blob;
   if (!res.body) {
-    const blob = await res.blob();
-    opts?.onProgress?.({ loaded: blob.size, total: total ?? (blob.size > 0 ? blob.size : null) });
-    return blob;
-  }
-
-  const reader = res.body.getReader();
-  let loaded = 0;
-  const chunks: BlobPart[] = [];
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value?.byteLength) {
-      loaded += value.byteLength;
-      chunks.push(value);
-      opts?.onProgress?.({ loaded, total });
+    blob = await res.blob();
+  } else {
+    const reader = res.body.getReader();
+    let loaded = 0;
+    const chunks: BlobPart[] = [];
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value?.byteLength) {
+        loaded += value.byteLength;
+        chunks.push(value);
+        opts?.onProgress?.({ loaded, total });
+      }
     }
+    blob = new Blob(chunks);
   }
-  return new Blob(chunks);
+  if (res.headers.get("X-CloudScope-Completion") === "v1") {
+    const marker = "CloudScope-Tar-Complete";
+    if (await blob.slice(-marker.length).text() !== marker) {
+      throw new Error("打包未完成，请检查文件是否可读后重试");
+    }
+    blob = blob.slice(0, -marker.length);
+  }
+  if (!blob.size) throw new Error("未收到文件，请检查容器内是否可用 tar");
+  return blob;
 }
 
 export type PodWatchEventType = "ADDED" | "MODIFIED" | "DELETED" | "ERROR" | "BOOKMARK";
@@ -1806,6 +1814,7 @@ export function podExecWsUrl(
     origin,
   );
   if (container) u.searchParams.set("container", container);
+  u.searchParams.set("resize", "v1");
   return (u.protocol === "https:" ? "wss:" : "ws:") + "//" + u.host + u.pathname + u.search;
 }
 

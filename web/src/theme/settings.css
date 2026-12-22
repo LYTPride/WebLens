@@ -1,5 +1,5 @@
 /* 权限配置、平台配置共用的弹窗与工具栏 */
-.wl-header-settings-action[aria-expanded="true"] {
+.wl-header-settings-action[aria-expanded="true"]:not([aria-controls="resource-sidebar"]) {
   color: var(--wl-ink);
   background: var(--wl-tint);
 }

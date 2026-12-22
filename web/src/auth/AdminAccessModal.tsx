@@ -24,10 +24,10 @@ import {
 import { AuditLogDialog } from "../components/AuditLogDialog";
 import { ClearableSearchInput } from "../components/ClearableSearchInput";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { DropdownMenuPortal } from "../components/DropdownMenuPortal";
+import { WlSelect } from "../components/WlSelect";
 import { Z_INDEX } from "../constants/zLayers";
 import { CopyIcon } from "../components/icons/CopyIcon";
-import { kubeconfigDisplayFileName, WL_SEARCHABLE_DROPDOWN_SCROLL_STYLE } from "../components/SearchableDropdownPrimitives";
+import { kubeconfigDisplayFileName } from "../components/SearchableDropdownPrimitives";
 import { useAuth } from "./AuthContext";
 
 type PublicTab = "users" | "scopes" | "grants" | "groups" | "audit";
@@ -120,92 +120,6 @@ async function copyTextToClipboard(value: string): Promise<boolean> {
     document.body.removeChild(textarea);
     previousFocus?.focus();
   }
-}
-
-function AccessSelect<T extends string | number>({ label, value, options, width, disabled, onChange }: {
-  label: string;
-  value: T;
-  options: readonly (readonly [T, string])[];
-  width: number;
-  disabled?: boolean;
-  onChange: (next: T) => void;
-}) {
-  const triggerRef = React.useRef<HTMLButtonElement>(null);
-  const listId = React.useId();
-  const [active, setActive] = useState<number | null>(null);
-  const selected = Math.max(0, options.findIndex(([key]) => key === value));
-  const open = active !== null && !disabled;
-  const close = () => setActive(null);
-  const choose = (next: T) => {
-    close();
-    onChange(next);
-    triggerRef.current?.focus();
-  };
-
-  useEffect(() => {
-    if (open) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: "nearest" });
-  }, [active, listId, open]);
-
-  return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        role="combobox"
-        aria-label={label}
-        aria-expanded={open}
-        aria-controls={open ? listId : undefined}
-        aria-activedescendant={open ? `${listId}-${active}` : undefined}
-        disabled={disabled}
-        onClick={() => setActive(open ? null : selected)}
-        onKeyDown={(event) => {
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            event.preventDefault();
-            const step = event.key === "ArrowDown" ? 1 : -1;
-            setActive(active === null ? selected : (active + step + options.length) % options.length);
-          } else if (active !== null && (event.key === "Enter" || event.key === " ")) {
-            event.preventDefault();
-            choose(options[active][0]);
-          } else if (event.key === "Tab") close();
-        }}
-        style={{ ...inputStyle, width, display: "flex", alignItems: "center", justifyContent: "space-between",
-          gap: 6, cursor: disabled ? "not-allowed" : "pointer" }}
-      >
-        <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{options[selected][1]}</span>
-        <svg aria-hidden width="12" height="12" viewBox="0 0 12 12" style={{ flexShrink: 0 }}>
-          <path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
-        </svg>
-      </button>
-      {open && (
-        <DropdownMenuPortal triggerRef={triggerRef} align="left" onClose={close}
-          surfaceStyle={{ minWidth: width, maxWidth: "90vw", padding: 4, boxSizing: "border-box" }}>
-          <div id={listId} role="listbox" aria-label={label} style={WL_SEARCHABLE_DROPDOWN_SCROLL_STYLE}>
-            {options.map(([key, text], index) => (
-              <div
-                key={key}
-                id={`${listId}-${index}`}
-                role="option"
-                aria-selected={key === value}
-                className={`wl-searchable-dropdown-row${index === active ? " wl-searchable-dropdown-row--selected" : ""}`}
-                onClick={() => choose(key)}
-                style={{
-                  padding: "7px 9px",
-                  fontSize: 13,
-                  borderRadius: 4,
-                  cursor: "pointer",
-                  overflowWrap: "anywhere",
-                  fontWeight: key === value ? 700 : 400,
-                  color: key === value ? "var(--wl-text-heading)" : undefined,
-                }}
-              >
-                {text}
-              </div>
-            ))}
-          </div>
-        </DropdownMenuPortal>
-      )}
-    </>
-  );
 }
 
 const roleOptions = [["none", "未授权"], ["viewer", "只读观察者"], ["operator", "读写运维"]] as const;
@@ -758,7 +672,7 @@ export const AdminAccessModal: React.FC<{
                     placeholder="用户名"
                     style={{ ...inputStyle, width: 210 }}
                   />
-                  <AccessSelect<"admin" | "user">
+                  <WlSelect<"admin" | "user">
                     label="平台身份"
                     width={140}
                     value={newUserRole}
@@ -984,7 +898,7 @@ export const AdminAccessModal: React.FC<{
                                       <div style={{ color: "var(--wl-text-primary)", fontSize: 13, fontWeight: 700 }}>{group.name}</div>
                                       <div style={{ color: "var(--wl-text-muted)", fontSize: 11 }}>{group.scopeCount} 个作用域 · {group.description || "无说明"}</div>
                                     </div>
-                                    <AccessSelect<GrantRole> label={`${group.name} 组角色`} width={132} options={roleOptions} value={groupRole(group.id)} disabled={busy} onChange={(role) => setGroupRole(group.id, role)} />
+                                    <WlSelect<GrantRole> label={`${group.name} 组角色`} width={132} options={roleOptions} value={groupRole(group.id)} disabled={busy} onChange={(role) => setGroupRole(group.id, role)} />
                                   </div>
                                 ))}
                               </div>
@@ -1008,7 +922,7 @@ export const AdminAccessModal: React.FC<{
                                   return (
                                     <div key={combo.id} className="wl-grant-row">
                                       <strong>{combo.alias ? `${combo.alias} · ` : ""}{combo.namespace}</strong>
-                                      <AccessSelect<GrantRole> label={`${comboLabel(combo)} 作用域角色`} width={132} options={roleOptions} value={scopeRole(combo.id)} disabled={busy} onChange={(role) => setScopeRole(combo.id, role)} />
+                                      <WlSelect<GrantRole> label={`${comboLabel(combo)} 作用域角色`} width={132} options={roleOptions} value={scopeRole(combo.id)} disabled={busy} onChange={(role) => setScopeRole(combo.id, role)} />
                                       <div className="wl-grant-cluster">
                                         {cluster ? `${kubeconfigDisplayFileName(cluster.filePath)} · ${cluster.name}` : combo.clusterId}
                                         <div>{owner ? `所属分组：${owner.name}` : "未分组作用域"}</div>
@@ -1185,7 +1099,7 @@ export const AdminAccessModal: React.FC<{
             ) : (
               <div className="wl-access-table-view">
                 <div className="wl-settings-tools">
-                  <AccessSelect<typeof auditUserId>
+                  <WlSelect<typeof auditUserId>
                     label="审计用户"
                     width={180}
                     value={auditUserId}
@@ -1195,7 +1109,7 @@ export const AdminAccessModal: React.FC<{
                       ...users.map((user) => [user.id, user.username] as const),
                     ]}
                   />
-                  <AccessSelect<typeof auditAction>
+                  <WlSelect<typeof auditAction>
                     label="审计操作"
                     width={180}
                     value={auditAction}
@@ -1216,7 +1130,7 @@ export const AdminAccessModal: React.FC<{
                       ["access.denied", "权限拒绝"],
                     ]}
                   />
-                  <AccessSelect<typeof auditResult>
+                  <WlSelect<typeof auditResult>
                     label="审计结果"
                     width={150}
                     value={auditResult}

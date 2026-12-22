@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { appendLogs, prependHistory, type LogBuffer } from "../utils/logBuffer";
 import { fetchPodLogs, podLogsUrl, streamPodLogs } from "../api";
 import { ClearableSearchInput } from "./ClearableSearchInput";
+import { WlSelect } from "./WlSelect";
+import { ResourceRowMenuItem } from "./ResourceRowMenu";
 import { DropdownMenuPortal } from "./DropdownMenuPortal";
 
 interface LogsTabProps {
@@ -219,6 +221,7 @@ export const LogsTab: React.FC<LogsTabProps> = ({
           display: "flex",
           alignItems: "center",
           gap: 8,
+          flexWrap: "wrap",
           padding: "6px 10px",
           borderBottom: "1px solid var(--wl-border-sidebar)",
           flexShrink: 0,
@@ -227,26 +230,16 @@ export const LogsTab: React.FC<LogsTabProps> = ({
           boxSizing: "border-box",
         }}
       >
-        <label style={{ fontSize: 12, color: "var(--wl-text-secondary)" }}>容器：</label>
-        <select
-          value={currentContainer}
-          onChange={(e) => setCurrentContainer(e.target.value)}
-          style={{
-            padding: "4px 8px",
-            borderRadius: 4,
-            border: "1px solid var(--wl-border-strong)",
-            backgroundColor: "var(--wl-bg-elevated)",
-            color: "var(--wl-text-heading)",
-            fontSize: 12,
-            cursor: "pointer",
-          }}
-        >
-          {containers.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
+        <label className="wl-workspace-field">
+          容器
+          <WlSelect<string>
+            label="容器"
+            width={160}
+            value={currentContainer}
+            options={containers.map(name => [name, name] as const)}
+            onChange={setCurrentContainer}
+          />
+        </label>
         {sinceTime && (
           <span style={{ fontSize: 12, color: "var(--wl-text-muted)", marginLeft: 8, whiteSpace: "nowrap" }}>
             开始查看{" "}
@@ -364,6 +357,7 @@ export const LogsTab: React.FC<LogsTabProps> = ({
             type="button"
             onClick={() => setDownloadMenuOpen((v) => !v)}
             title="下载日志"
+            aria-expanded={downloadMenuOpen}
             style={{ ...navBtnStyle, padding: "4px 10px", marginLeft: 4 }}
           >
             Download
@@ -373,47 +367,20 @@ export const LogsTab: React.FC<LogsTabProps> = ({
             onClose={() => setDownloadMenuOpen(false)}
             triggerRef={downloadMenuTriggerRef}
             align="right"
-            surfaceStyle={{ padding: 0, minWidth: 140 }}
+            surfaceClassName="wl-row-menu"
           >
-            <button
-              type="button"
-              className="wl-menu-item"
-              onClick={() => {
-                setDownloadMenuOpen(false);
-                downloadAsFile("visible");
-              }}
-              style={{
-                display: "block",
-                width: "100%",
-                padding: "8px 12px",
-                border: "none",
-                cursor: "pointer",
-                fontSize: 13,
-                textAlign: "left",
-              }}
-            >
+            <ResourceRowMenuItem icon="download" onClick={() => {
+              setDownloadMenuOpen(false);
+              downloadAsFile("visible");
+            }}>
               Visible logs
-            </button>
-            <button
-              type="button"
-              className="wl-menu-item"
-              onClick={() => {
-                setDownloadMenuOpen(false);
-                downloadAsFile("all");
-              }}
-              style={{
-                display: "block",
-                width: "100%",
-                padding: "8px 12px",
-                border: "none",
-                borderTop: "1px solid var(--wl-border-strong)",
-                cursor: "pointer",
-                fontSize: 13,
-                textAlign: "left",
-              }}
-            >
+            </ResourceRowMenuItem>
+            <ResourceRowMenuItem icon="download" onClick={() => {
+              setDownloadMenuOpen(false);
+              downloadAsFile("all");
+            }}>
               All logs
-            </button>
+            </ResourceRowMenuItem>
           </DropdownMenuPortal>
           )}
         </div>

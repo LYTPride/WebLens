@@ -1,3 +1,4 @@
+import { PodContainerMenu } from "./PodContainerMenu";
 import { type Operation } from "../utils/operationProgress";
 import { type ResourceTarget } from "../utils/resourceNavigation";
 import React from "react";
@@ -9,6 +10,7 @@ import { SelectionHeaderCell } from "./SelectionHeaderCell";
 import { isPodSortableColumnKey, type ResourceListSortState, type PodSortKey } from "../utils/resourceListSort";
 import { getPodStatusInfo } from "../utils/podTableStatus";
 import { PodHealthPill, PodListStatusPill } from "./PodStatusPills";
+import { ResourceRowMenuItem } from "./ResourceRowMenu";
 import { DropdownMenuPortal } from "./DropdownMenuPortal";
 import { type AuditedActionConfirmRequest } from "./AuditReasonDialog";
 import { formatAgeFromMetadata, readCreationTimestampFromMetadata } from "../utils/k8sCreationTimestamp";
@@ -45,9 +47,6 @@ interface Props {
   copyName: (value: string) => void;
   podMenuTriggerRef: React.RefObject<HTMLButtonElement>;
   setPodMenuOpenKey: React.Dispatch<React.SetStateAction<string | null>>;
-  setPodMenuSubmenu: React.Dispatch<React.SetStateAction<"shell" | "logs" | null>>;
-  podMenuSubmenu: "shell" | "logs" | null;
-  menuItemStyleForDropdown: React.CSSProperties;
   canPodExec: boolean;
   openEditTab: (pod: Pod) => void;
   effectiveClusterId: string | null;
@@ -63,8 +62,8 @@ export function PodsListTable({
   pods, exactTarget, syncState, podTableTotalWidth, podColumnWidths, canResourceWrite,
   podTableHeaderSelectRef, sortedPods, setSelectedPodKeys, podsListSort, setPodsListSort,
   beginResizePod, listAgeNow, podMenuOpenKey, selectedPodKeys,
-  openDescribeForPod, copyName, podMenuTriggerRef, setPodMenuOpenKey, setPodMenuSubmenu,
-  podMenuSubmenu, menuItemStyleForDropdown, canPodExec, openEditTab, effectiveClusterId,
+  openDescribeForPod, copyName, podMenuTriggerRef, setPodMenuOpenKey,
+  canPodExec, openEditTab, effectiveClusterId,
   openAuditedActionConfirm, trackOperation, usageScopeFields, setError, openForceDelete,
   openPanelTab,
 }: Props) {
@@ -144,7 +143,7 @@ export function PodsListTable({
             </tr>
           )}
           inputs={(_row, key) => [
-            podMenuOpenKey === key, canResourceWrite, selectedPodKeys.has(key), podMenuSubmenu, canPodExec,
+            podMenuOpenKey === key, canResourceWrite, selectedPodKeys.has(key), canPodExec,
             effectiveClusterId,
           ]}
         >
@@ -258,6 +257,7 @@ export function PodsListTable({
                       ref={isMenuOpen ? podMenuTriggerRef : undefined}
                       type="button"
                       className="wl-table-menu-trigger"
+                      aria-expanded={isMenuOpen}
                       onClick={() =>
                         setPodMenuOpenKey((k) =>
                           k === `${p.metadata.namespace}/${p.metadata.name}`
@@ -284,121 +284,66 @@ export function PodsListTable({
                     <DropdownMenuPortal
                       onClose={() => {
                         setPodMenuOpenKey(null);
-                        setPodMenuSubmenu(null);
                       }}
                       triggerRef={podMenuTriggerRef}
                       align="right"
-                      repositionKey={podMenuSubmenu ?? ""}
-                      surfaceStyle={{
-                        padding: "4px 0",
-                        display: "flex",
-                        minWidth: 140,
-                      }}
+                      surfaceClassName="wl-row-menu"
                     >
-                      <div style={{ padding: "4px 0", borderRight: podMenuSubmenu ? "1px solid var(--wl-border-strong)" : undefined }}>
-                        <button
-                          type="button"
-                          onClick={() => setPodMenuSubmenu((s) => (s === "shell" ? null : "shell"))}
-                          className={`wl-menu-item${podMenuSubmenu === "shell" ? " is-active" : ""}`}
-                          style={{
-                            ...menuItemStyleForDropdown,
-                            display: canPodExec ? "flex" : "none",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            width: "100%",
-                          }}
+                      <PodContainerMenu
+                        containers={containers}
+                        canPodExec={canPodExec}
+                        onSelect={(kind, container) => actions.current.openPanelTab(kind, p, container)}
+                      />
+                      <ResourceRowMenuItem
+                        icon="edit"
+                        onClick={() => actions.current.openEditTab(p)}
+                      >
+                        {canResourceWrite ? "Edit" : "View YAML"}
+                      </ResourceRowMenuItem>
+                      <ResourceRowMenuItem
+                        icon="delete"
+                        onClick={() => {
+                          setPodMenuOpenKey(null);
+                          if (!effectiveClusterId) return;
+                          const ns = p.metadata.namespace;
+                          const name = p.metadata.name;
+                          const { openAuditedActionConfirm, trackOperation, usageScopeFields } = actions.current;
+                          openAuditedActionConfirm({
+                            title: "确认删除 1 个 Pod？",
+                            description: "删除后 Pod 将终止并从集群移除。",
+                            items: [`${ns}/${name}`],
+                            variant: "danger",
+                            onConfirm: async (auditReason) => {
+                              try {
+                                await deletePod(effectiveClusterId, ns, name, auditReason);
+                                trackOperation({ ...p.metadata, action: "删除", started: Date.now() });
+                                trackUsage({
+                                  event: "delete_pod",
+                                  resource: "pod",
+                                  target: `${ns}/${name}`,
+                                  ...usageScopeFields(),
+                                });
+                                setError(null);
+                              } catch (err: any) {
+                                setError(err?.response?.data?.error ?? err?.message ?? "删除失败");
+                                throw err;
+                              }
+                            },
+                          });
+                        }}
+                        danger
+                        hidden={!canResourceWrite}
+                      >
+                        Delete
+                      </ResourceRowMenuItem>
+                      {canResourceWrite && (
+                        <ResourceRowMenuItem
+                          icon="forceDelete"
+                          danger
+                          onClick={() => actions.current.openForceDelete([p])}
                         >
-                          <span><span style={{ marginRight: 8 }}>⌘</span> Shell</span>
-                          <span style={{ fontSize: 10 }}>▸</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPodMenuSubmenu((s) => (s === "logs" ? null : "logs"))}
-                          className={`wl-menu-item${podMenuSubmenu === "logs" ? " is-active" : ""}`}
-                          style={{
-                            ...menuItemStyleForDropdown,
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            width: "100%",
-                          }}
-                        >
-                          <span><span style={{ marginRight: 8 }}>≡</span> Logs</span>
-                          <span style={{ fontSize: 10 }}>▸</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => actions.current.openEditTab(p)}
-                          className="wl-menu-item"
-                          style={menuItemStyleForDropdown}
-                        >
-                          <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPodMenuOpenKey(null);
-                            setPodMenuSubmenu(null);
-                            if (!effectiveClusterId) return;
-                            const ns = p.metadata.namespace;
-                            const name = p.metadata.name;
-                            const { openAuditedActionConfirm, trackOperation, usageScopeFields } = actions.current;
-                            openAuditedActionConfirm({
-                              title: "确认删除 1 个 Pod？",
-                              description: "删除后 Pod 将终止并从集群移除。",
-                              items: [`${ns}/${name}`],
-                              variant: "danger",
-                              onConfirm: async (auditReason) => {
-                                try {
-                                  await deletePod(effectiveClusterId, ns, name, auditReason);
-                                  trackOperation({ ...p.metadata, action: "删除", started: Date.now() });
-                                  trackUsage({
-                                    event: "delete_pod",
-                                    resource: "pod",
-                                    target: `${ns}/${name}`,
-                                    ...usageScopeFields(),
-                                  });
-                                  setError(null);
-                                } catch (err: any) {
-                                  setError(err?.response?.data?.error ?? err?.message ?? "删除失败");
-                                  throw err;
-                                }
-                              },
-                            });
-                          }}
-                          className="wl-menu-item wl-menu-item-danger"
-                          style={{
-                            ...menuItemStyleForDropdown,
-                            display: canResourceWrite ? undefined : "none",
-                          }}
-                        >
-                          <span style={{ marginRight: 8 }}>🗑</span> Delete
-                        </button>
-                        {canResourceWrite && (
-                          <button
-                            type="button"
-                            className="wl-menu-item wl-menu-item-danger"
-                            style={menuItemStyleForDropdown}
-                            onClick={() => actions.current.openForceDelete([p])}
-                          >
-                            <span style={{ marginRight: 8 }}>🗑</span> Force Delete
-                          </button>
-                        )}
-                      </div>
-                      {podMenuSubmenu && (podMenuSubmenu !== "shell" || canPodExec) && (
-                        <div style={{ minWidth: 100, padding: "4px 0" }}>
-                          {containers.map((c) => (
-                            <button
-                              key={c}
-                              type="button"
-                              onClick={() => actions.current.openPanelTab(podMenuSubmenu, p, c)}
-                              className="wl-menu-item"
-                              style={menuItemStyleForDropdown}
-                            >
-                              {c}
-                            </button>
-                          ))}
-                        </div>
+                          Force Delete
+                        </ResourceRowMenuItem>
                       )}
                     </DropdownMenuPortal>
                     )}

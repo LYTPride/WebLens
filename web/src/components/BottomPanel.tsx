@@ -1,5 +1,7 @@
 import { useWorkspaceGuard } from "../hooks/useWorkspaceGuard";
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useTheme } from "../theme/ThemeContext";
+import { ShellIcon } from "./ShellIcon";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { WlPortal } from "./portal/WlPortal";
 import { podExecWsUrl, type ConfigMap } from "../api";
@@ -52,12 +54,64 @@ const MIN_HEIGHT = 0.15;
 const MAX_HEIGHT = 0.85;
 const DEFAULT_HEIGHT = 0.4;
 
-/** Shell 标签右侧文件面板：每 tab.id 独立 */
-export interface ShellFilePanelState {
-  isExpanded: boolean;
-  hasUserInteracted: boolean;
-  /** 已消费首次引导（含已播放标题提示），避免重复 */
-  hasShownHint: boolean;
+// Shell 标签按 tab.id 挂载。收起文件窗口保留传输任务，关闭标签时一起释放。
+function ShellWorkspace({ tab, active, onClose }: { tab: PanelTab; active: boolean; onClose: () => void }) {
+  const [expanded, setExpanded] = useState(true);
+  const [width, setWidth] = useState(520);
+  const { reducedMotion } = useTheme();
+  const [intro, setIntro] = useState(!reducedMotion);
+  const drag = useRef(0);
+  const filePanel = useRef<HTMLElement>(null);
+
+  return (
+    <div className="wl-shell-workspace">
+      <PodShell
+        wsUrl={podExecWsUrl(tab.clusterId, tab.namespace, tab.pod, tab.container)}
+        podName={tab.pod}
+        namespace={tab.namespace}
+        container={tab.container}
+        active={active}
+        onClose={onClose}
+        inline
+      />
+      <div
+        hidden={!expanded}
+        className="wl-file-divider"
+        title="拖拽调整 Shell / 文件窗口宽度"
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = e.clientX + filePanel.current!.getBoundingClientRect().width;
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            setWidth(Math.max(300, Math.min(780, drag.current - e.clientX)));
+          }
+        }}
+      />
+      <section ref={filePanel} className="wl-file-panel" hidden={!expanded} style={{ width }} aria-label="文件管理">
+        <div
+          className={intro ? "wl-shell-header wl-file-panel-header-intro" : "wl-shell-header"}
+          onAnimationEnd={() => setIntro(false)}
+        >
+          <ShellIcon name="folder" />
+          <strong>文件管理</strong>
+          <span className="wl-shell-target">{intro && "支持上传 / 下载与目录操作"}</span>
+          <button type="button" className="wl-shell-button" title="收起文件窗口"
+            onClick={() => { setExpanded(false); setIntro(false); }}>
+            <ShellIcon name="collapse" />
+          </button>
+        </div>
+        <FileManagerPanel clusterId={tab.clusterId} namespace={tab.namespace}
+          pod={tab.pod} container={tab.container} expanded={expanded} />
+      </section>
+      {!expanded && (
+        <button type="button" className="wl-file-expand" title="展开文件窗口" onClick={() => setExpanded(true)}>
+          <ShellIcon name="expand" /><ShellIcon name="folder" />文件管理
+        </button>
+      )}
+    </div>
+  );
 }
 
 export const BottomPanel: React.FC<BottomPanelProps> = ({
@@ -76,97 +130,6 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
   const [dragging, setDragging] = useState(false);
   const dragStartY = useRef(0);
   const dragStartRatio = useRef(0);
-
-  // Shell 工作区：右侧文件面板（按 tab 维度记忆展开/用户操作/首次提示）
-  const [shellFilePanelByTab, setShellFilePanelByTab] = useState<Record<string, ShellFilePanelState>>({});
-  /** 标题区引导动效：与 hasShownHint 配合；结束用 onAnimationEnd 清理，避免 Strict Mode 误清定时器 */
-  const [filePanelIntroVisualByTab, setFilePanelIntroVisualByTab] = useState<Record<string, boolean>>({});
-  const [fileWidthByTab, setFileWidthByTab] = useState<Record<string, number>>({});
-  const [filePathByTab, setFilePathByTab] = useState<Record<string, string>>({});
-  const [fileDragging, setFileDragging] = useState(false);
-  const fileDragStartX = useRef(0);
-  const fileDragStartW = useRef(0);
-  const fileDragTabId = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!fileDragging) return;
-    const onMove = (e: MouseEvent) => {
-      const id = fileDragTabId.current;
-      if (!id) return;
-      const delta = fileDragStartX.current - e.clientX; // 向左拖 => 面板更宽
-      let next = fileDragStartW.current + delta;
-      next = Math.max(300, Math.min(780, next));
-      setFileWidthByTab((prev) => ({ ...prev, [id]: next }));
-    };
-    const onUp = () => setFileDragging(false);
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, [fileDragging]);
-
-  useEffect(() => {
-    setShellFilePanelByTab((prev) => {
-      const next = { ...prev };
-      let changed = false;
-      for (const t of tabs) {
-        if (t.type !== "shell") continue;
-        if (next[t.id] === undefined) {
-          next[t.id] = {
-            isExpanded: true,
-            hasUserInteracted: false,
-            hasShownHint: false,
-          };
-          changed = true;
-        }
-      }
-      for (const id of Object.keys(next)) {
-        if (!tabs.some((x) => x.id === id && x.type === "shell")) {
-          delete next[id];
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-    setFilePanelIntroVisualByTab((prev) => {
-      const next = { ...prev };
-      let changed = false;
-      for (const k of Object.keys(next)) {
-        if (!tabs.some((x) => x.id === k && x.type === "shell")) {
-          delete next[k];
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [tabs]);
-
-  useEffect(() => {
-    const toHint: string[] = [];
-    for (const t of tabs) {
-      if (t.type !== "shell") continue;
-      const st = shellFilePanelByTab[t.id];
-      if (!st || st.hasUserInteracted || st.hasShownHint || !st.isExpanded) continue;
-      toHint.push(t.id);
-    }
-    if (toHint.length === 0) return;
-    setShellFilePanelByTab((prev) => {
-      const next = { ...prev };
-      for (const id of toHint) {
-        next[id] = { ...next[id], hasShownHint: true };
-      }
-      return next;
-    });
-    setFilePanelIntroVisualByTab((prev) => {
-      const next = { ...prev };
-      for (const id of toHint) {
-        next[id] = true;
-      }
-      return next;
-    });
-  }, [tabs, shellFilePanelByTab]);
 
   const handleDragStart = useCallback(
     (e: React.MouseEvent) => {
@@ -196,6 +159,16 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
     };
   }, [dragging, onHeightRatioChange]);
 
+  const contentRef = useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    content.inert = minimized;
+    // 展开时测量标签栏，最小化时只做位移，避免触发终端和编辑器反复重排。
+    const panel = content.parentElement!;
+    if (!minimized) panel.style.setProperty("--wl-workspace-bar", (content.offsetTop + panel.clientTop) + "px");
+  }, [minimized, tabs.length]);
+
   const activeTabRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -205,11 +178,10 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
 
   if (tabs.length === 0) return null;
 
-  const heightPx = minimized ? undefined : `${heightRatio * 100}vh`;
-  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
-
   return (
     <div
+      className="wl-workspace-panel"
+      data-minimized={minimized}
       style={{
         position: "fixed",
         left: 0,
@@ -217,9 +189,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
         bottom: 0,
         width: "100%",
         maxWidth: "100%",
-        height: minimized ? "auto" : heightPx,
-        /* 拖拽条 8px + 标签行；标签滚动区含底部 padding 为 scrollbar 留带，最小化总高约 60 */
-        maxHeight: minimized ? 60 : undefined,
+        height: `${heightRatio * 100}vh`,
         display: "flex",
         flexDirection: "column",
         backgroundColor: "var(--wl-bg-elevated)",
@@ -253,7 +223,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
       <div
         role="button"
         tabIndex={0}
-        onMouseDown={handleDragStart}
+        onMouseDown={minimized ? undefined : handleDragStart}
         onClick={() => minimized && onMinimizedChange(false)}
         onKeyDown={e => {
           if (e.key === "Enter" || e.key === " ") {
@@ -373,11 +343,13 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
       {/* 内容区：所有标签常驻 DOM 仅隐藏，避免切换/最小化时 Shell 重连清空输出 */}
       {tabs.length > 0 && (
         <div
+          ref={contentRef}
+          className="wl-workspace-content"
           style={{
             flex: 1,
             minHeight: 0,
             overflow: "hidden",
-            display: minimized ? "none" : "flex",
+            display: "flex",
             flexDirection: "column",
           }}
         >
@@ -397,181 +369,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
             >
               <React.Suspense fallback="正在加载工作区…">
                 {tab.type === "shell" ? (
-                  <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
-                    <div style={{ flex: 1, minWidth: 0, display: "flex" }}>
-                      <PodShell
-                        wsUrl={podExecWsUrl(tab.clusterId, tab.namespace, tab.pod, tab.container)}
-                        podName={tab.pod}
-                        namespace={tab.namespace}
-                        onClose={() => onCloseTab(tab.id)}
-                        inline
-                      />
-                    </div>
-
-                    {/* 右侧文件面板：新建 Shell 标签默认展开（state 尚未写入首帧同效）；用户操作后按记忆恢复 */}
-                    {(shellFilePanelByTab[tab.id]?.isExpanded ?? true) ? (
-                      <>
-                        {/* 分隔拖拽条 */}
-                        <div
-                          role="presentation"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            fileDragTabId.current = tab.id;
-                            fileDragStartX.current = e.clientX;
-                            fileDragStartW.current = fileWidthByTab[tab.id] ?? 520;
-                            setFileDragging(true);
-                          }}
-                          title="拖拽调整 Shell / 文件窗口宽度"
-                          style={{
-                            width: 6,
-                            cursor: "col-resize",
-                            background: fileDragging ? "var(--wl-bg-control)" : "transparent",
-                            borderLeft: "1px solid var(--wl-border-subtle)",
-                            borderRight: "1px solid var(--wl-border-subtle)",
-                          }}
-                        />
-                        <div
-                          style={{
-                            width: fileWidthByTab[tab.id] ?? 520,
-                            minWidth: 300,
-                            maxWidth: 780,
-                            display: "flex",
-                            flexDirection: "column",
-                            backgroundColor: "var(--wl-bg-table)",
-                            borderLeft: "1px solid var(--wl-border-sidebar)",
-                          }}
-                        >
-                          <div
-                            className={
-                              filePanelIntroVisualByTab[tab.id] ? "wl-file-panel-header-intro" : undefined
-                            }
-                            onAnimationEnd={(e) => {
-                              if (e.animationName !== "wl-file-panel-header-intro") return;
-                              setFilePanelIntroVisualByTab((prev) => {
-                                if (!prev[tab.id]) return prev;
-                                const n = { ...prev };
-                                delete n[tab.id];
-                                return n;
-                              });
-                            }}
-                            style={{
-                              padding: "10px 12px",
-                              borderBottom: "1px solid var(--wl-border-sidebar)",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              backgroundColor: "var(--wl-bg-table)",
-                              flexShrink: 0,
-                            }}
-                          >
-                            <div
-                              style={{
-                                display: "flex",
-                                flexDirection: "column",
-                                gap: 2,
-                                minWidth: 0,
-                              }}
-                            >
-                              <div style={{ fontSize: 13, fontWeight: 600, color: "var(--wl-text-heading)" }}>文件管理</div>
-                              {filePanelIntroVisualByTab[tab.id] && (
-                                <span style={{ fontSize: 11, color: "var(--wl-text-muted)", fontWeight: 400 }}>
-                                  支持上传 / 下载与目录操作
-                                </span>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setShellFilePanelByTab((prev) => {
-                                  const cur = prev[tab.id] ?? {
-                                    isExpanded: true,
-                                    hasUserInteracted: false,
-                                    hasShownHint: false,
-                                  };
-                                  return {
-                                    ...prev,
-                                    [tab.id]: {
-                                      ...cur,
-                                      isExpanded: false,
-                                      hasUserInteracted: true,
-                                    },
-                                  };
-                                })
-                              }
-                              title="收起文件窗口"
-                              style={{
-                                padding: "2px 6px",
-                                borderRadius: 6,
-                                border: "1px solid var(--wl-border-strong)",
-                                backgroundColor: "var(--wl-bg-control)",
-                                color: "var(--wl-text-heading)",
-                                cursor: "pointer",
-                                fontSize: 12,
-                              }}
-                            >
-                              ▶
-                            </button>
-                          </div>
-                          <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-                            <FileManagerPanel
-                              clusterId={tab.clusterId}
-                              namespace={tab.namespace}
-                              pod={tab.pod}
-                              container={tab.container}
-                              path={filePathByTab[tab.id] ?? "/"}
-                              onPathChange={(p) => setFilePathByTab((prev) => ({ ...prev, [tab.id]: p }))}
-                            />
-                          </div>
-                        </div>
-                      </>
-                    ) : (
-                      <div
-                        style={{
-                          width: 24,
-                          minWidth: 24,
-                          borderLeft: "1px solid var(--wl-border-sidebar)",
-                          backgroundColor: "var(--wl-bg-table)",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setShellFilePanelByTab((prev) => {
-                              const cur = prev[tab.id] ?? {
-                                isExpanded: false,
-                                hasUserInteracted: false,
-                                hasShownHint: false,
-                              };
-                              return {
-                                ...prev,
-                                [tab.id]: {
-                                  ...cur,
-                                  isExpanded: true,
-                                  hasUserInteracted: true,
-                                },
-                              };
-                            })
-                          }
-                          title="展开文件窗口"
-                          style={{
-                            width: 20,
-                            height: 48,
-                            borderRadius: 10,
-                            border: "1px solid var(--wl-border-strong)",
-                            backgroundColor: "var(--wl-bg-control)",
-                            color: "var(--wl-text-heading)",
-                            cursor: "pointer",
-                            fontSize: 12,
-                          }}
-                        >
-                          ◀
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  <ShellWorkspace tab={tab} active={activeTabId === tab.id && !minimized} onClose={() => onCloseTab(tab.id)} />
                 ) : tab.type === "logs" ? (
                   <LogsTab
                     clusterId={tab.clusterId}

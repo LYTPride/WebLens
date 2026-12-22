@@ -11,6 +11,7 @@ import { AuditReasonDialog } from "./AuditReasonDialog";
 import { useEditorGuard, type EditorGuard } from "./useEditorGuard";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { YamlMonacoEditor } from "./YamlMonacoEditor";
+import { WlSelect } from "./WlSelect";
 import { WlPortal } from "./portal/WlPortal";
 
 type SecretTarget = { clusterId: string; namespace: string; name: string };
@@ -145,34 +146,31 @@ export function SecretKeyEditor({ clusterId, namespace, name, uid, onSaved, guar
   return (
     <section style={body}>
       <div style={controls}>
-        <label>键名{" "}
-          <select
+        <label className="wl-workspace-field">
+          键名
+          <WlSelect<string>
+            label="键名"
+            width={210}
             value={snapshot ? key : ""}
-            disabled={!snapshot?.keys.length || saving}
-            style={control}
-            onChange={(event) => {
-              const nextKey = event.currentTarget.value;
-              confirmDiscard(() => {
-                setKey(nextKey);
-                setValue(null);
-                setError(null);
-              });
-            }}
-          >
-            {!snapshot?.keys.length && <option value="">—</option>}
-            {snapshot?.keys.map((name) => <option key={name} value={name}>{name}</option>)}
-          </select>
+            disabled={saving}
+            options={snapshot?.keys.map(name => [name, name] as const) ?? []}
+            onChange={nextKey => confirmDiscard(() => {
+              setKey(nextKey);
+              setValue(null);
+              setError(null);
+            })}
+          />
         </label>
-        <label>输入格式{" "}
-          <select
+        <label className="wl-workspace-field">
+          输入格式
+          <WlSelect<SecretValueEncoding>
+            label="输入格式"
+            width={108}
             value={encoding}
             disabled={!canEdit || saving}
-            style={control}
-            onChange={(event) => setEncoding(event.currentTarget.value === "base64" ? "base64" : "text")}
-          >
-            <option value="text">文本</option>
-            <option value="base64">Base64</option>
-          </select>
+            options={[["text", "文本"], ["base64", "Base64"]]}
+            onChange={setEncoding}
+          />
         </label>
         <button type="button" style={control} disabled={saving} onClick={() => confirmDiscard(() => setRevision((n) => n + 1))}>重新加载</button>
         <button

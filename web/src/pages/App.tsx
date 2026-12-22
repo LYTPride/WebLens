@@ -97,6 +97,7 @@ import { useAuth } from "../auth/AuthContext";
 import { canInScope, scopeAccessRole, scopeRoleLabel } from "../auth/permissions";
 import { ResourceTable, type Column } from "../components/ResourceTable";
 import { BottomPanel } from "../components/BottomPanel";
+import { PanelTransition } from "../components/PanelTransition";
 import {
   sortByState,
   comparePodsForSort,
@@ -548,8 +549,6 @@ export const App: React.FC = () => {
     panelTabs, activePanelTabId, panelHeightRatio, setPanelHeightRatio, panelMinimized, setPanelMinimized,
     openTab, activatePanelTab, closePanelTab, closeAllTabs,
   } = useWorkspaceTabs();
-  /** 三点菜单子菜单：当前展开的是 Shell 还是 Logs */
-  const [podMenuSubmenu, setPodMenuSubmenu] = useState<"shell" | "logs" | null>(null);
   const [reloading, setReloading] = useState(false);
   const [namespacesLoading, setNamespacesLoading] = useState(false);
   /** 无命名空间列表且无默认命名空间时，用户可手动输入命名空间 */
@@ -687,7 +686,6 @@ export const App: React.FC = () => {
 
   const openForceDelete = (targets: Pod[]) => {
     setPodMenuOpenKey(null);
-    setPodMenuSubmenu(null);
     const podUids = Object.fromEntries(targets.map(({ metadata }) => [
       nsNameRowKey(metadata.namespace, metadata.name),
       metadata.uid,
@@ -1076,7 +1074,6 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     setPodMenuOpenKey(null);
-    setPodMenuSubmenu(null);
     setDeploymentMenuOpenKey(null);
     setStatefulsetMenuOpenKey(null);
     setIngressMenuOpenKey(null);
@@ -1101,7 +1098,6 @@ export const App: React.FC = () => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setPodMenuOpenKey(null);
-        setPodMenuSubmenu(null);
         setDeploymentMenuOpenKey(null);
         setStatefulsetMenuOpenKey(null);
         setIngressMenuOpenKey(null);
@@ -1487,7 +1483,6 @@ export const App: React.FC = () => {
       containers,
     });
     setPodMenuOpenKey(null);
-    setPodMenuSubmenu(null);
     trackUsage({
       event: type === "shell" ? "open_shell" : "open_logs",
       resource: "pod",
@@ -1513,7 +1508,6 @@ export const App: React.FC = () => {
       readOnly: !canResourceWrite,
     });
     setPodMenuOpenKey(null);
-    setPodMenuSubmenu(null);
     trackUsage({
       event: "open_yaml_edit",
       resource: "pod",
@@ -4898,8 +4892,8 @@ export const App: React.FC = () => {
                   pods, exactTarget, syncState, podTableTotalWidth, podColumnWidths, canResourceWrite,
                   podTableHeaderSelectRef, sortedPods, setSelectedPodKeys, podsListSort, setPodsListSort,
                   beginResizePod, listAgeNow, podMenuOpenKey, selectedPodKeys,
-                  openDescribeForPod, copyName, podMenuTriggerRef, setPodMenuOpenKey, setPodMenuSubmenu,
-                  podMenuSubmenu, menuItemStyleForDropdown, canPodExec, openEditTab, effectiveClusterId,
+                  openDescribeForPod, copyName, podMenuTriggerRef, setPodMenuOpenKey,
+                  canPodExec, openEditTab, effectiveClusterId,
                   openAuditedActionConfirm, trackOperation, usageScopeFields, setError, openForceDelete,
                   openPanelTab,
                 }} />
@@ -4910,7 +4904,7 @@ export const App: React.FC = () => {
                   beginResizeDeploy, deploymentLoading, deploymentItems, deploymentMenuOpenKey,
                   deploymentRowBusyKey, selectedDeploymentKeys,
                   openDescribeForDeployment, copyName, deploymentMenuTriggerRef, effectiveClusterId,
-                  setDeploymentMenuOpenKey, menuItemStyleForDropdown, setConfirmZero, setDeployScaleInput,
+                  setDeploymentMenuOpenKey, setConfirmZero, setDeployScaleInput,
                   setDeployScaleModal, openAuditedActionConfirm, setDeploymentRowBusyKey, trackOperation,
                   usageScopeFields, isCurrentScope, setDeploymentItems, setToastMessage, setError,
                   openEditDeploymentTab,
@@ -4922,11 +4916,11 @@ export const App: React.FC = () => {
                   statefulsetMenuOpenKey, statefulsetRowBusyKey, statefulsetStsStatsByKey,
                   expandedStatefulSetKeys, setExpandedStatefulSetKeys, openDescribeForStatefulSet, copyName,
                   statefulsetMenuTriggerRef, effectiveClusterId, setStatefulsetMenuOpenKey,
-                  menuItemStyleForDropdown, canResourceWrite, setConfirmZero, setDeployScaleInput,
+                  canResourceWrite, setConfirmZero, setDeployScaleInput,
                   setDeployScaleModal, openAuditedActionConfirm, setStatefulsetRowBusyKey, usageScopeFields,
                   setStatefulsetItems, setToastMessage, setError, openEditStatefulSetTab,
                   stsPodExpandColumnWidths, beginResizeStsPodExpand, stsPodExpandTotalWidth, podMenuOpenKey,
-                  openDescribeForPod, podMenuTriggerRef, setPodMenuOpenKey, setPodMenuSubmenu, podMenuSubmenu,
+                  openDescribeForPod, podMenuTriggerRef, setPodMenuOpenKey,
                   canPodExec, openEditTab, trackOperation, openForceDelete, openPanelTab,
                 }} />
               ) : currentView === "ingresses" ? (
@@ -4934,7 +4928,7 @@ export const App: React.FC = () => {
                   ingressTableTotalWidth, ingressColumnWidths, ingressesListSort, setIngressesListSort,
                   beginResizeIngress, ingressLoading, ingressItems, sortedIngresses, expandedIngressKeys,
                   ingressMenuOpenKey, ingressRowBusyKey, ingressTroubleshootByKey, setExpandedIngressKeys, openDescribeForIngress, copyName,
-                  ingressMenuTriggerRef, effectiveClusterId, setIngressMenuOpenKey, menuItemStyleForDropdown,
+                  ingressMenuTriggerRef, effectiveClusterId, setIngressMenuOpenKey,
                   openEditIngressTab, canResourceWrite, openAuditedActionConfirm, setIngressRowBusyKey,
                   usageScopeFields, setIngressItems, setToastMessage, setError, ingressRuleColumnWidths,
                   beginResizeIngressRule, ingressRuleExpandTotalWidth, jumpIngressToServices, jumpIngressToPods,
@@ -5155,7 +5149,8 @@ export const App: React.FC = () => {
         </ListAgeProvider>
       </div>
 
-      <BottomPanel
+      <PanelTransition>
+      {panelTabs.length > 0 && <BottomPanel
         tabs={panelTabs}
         activeTabId={activePanelTabId}
         onActiveTab={activatePanelTab}
@@ -5198,11 +5193,13 @@ export const App: React.FC = () => {
             refreshDescribe();
           }
         }}
-      />
+      />}
+      </PanelTransition>
       </>
       )}
 
       {/* Describe 右侧弹层（Pod / Deployment 共用容器） */}
+      <PanelTransition>
       {describeTarget && (
         <div
           style={{
@@ -5214,6 +5211,7 @@ export const App: React.FC = () => {
         >
           {/* 半透明遮罩，点击关闭 Describe 视图 */}
           <div
+            className="wl-describe-backdrop"
             style={{
               position: "absolute",
               inset: 0,
@@ -5225,6 +5223,7 @@ export const App: React.FC = () => {
 
           {/* 可拖拽调整宽度的 Describe 面板 */}
           <div
+            className="wl-describe-drawer"
             style={{
               position: "absolute",
               top: 0,
@@ -5563,6 +5562,7 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+      </PanelTransition>
     </div>
   );
 };

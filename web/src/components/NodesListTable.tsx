@@ -18,6 +18,7 @@ import {
 } from "../utils/nodeTable";
 import type { Pod } from "../api";
 import { CopyIcon } from "./icons/CopyIcon";
+import { ResourceRowMenuItem } from "./ResourceRowMenu";
 import { DropdownMenuPortal } from "./DropdownMenuPortal";
 
 export const NODE_COLUMN_KEYS = [
@@ -79,16 +80,6 @@ const tdStyle: React.CSSProperties = {
   padding: "8px 10px",
   borderBottom: "1px solid var(--wl-border-table-row)",
   fontSize: 13,
-};
-
-const menuItemStyleForDropdown: React.CSSProperties = {
-  display: "block",
-  width: "100%",
-  padding: "8px 12px",
-  border: "none",
-  cursor: "pointer",
-  fontSize: 13,
-  textAlign: "left",
 };
 
 function nodeStatusPillStyle(pill: ReturnType<typeof deriveNodeStatusSummary>["pill"]) {
@@ -297,6 +288,7 @@ export function NodesListTable({
                     ref={isMenuOpen ? menuTriggerRef : undefined}
                     type="button"
                     className="wl-table-menu-trigger"
+                    aria-expanded={isMenuOpen}
                     disabled={rowBusy || !effectiveClusterId}
                     onClick={() => setMenuOpenKey(isMenuOpen ? null : menuKey)}
                     style={{
@@ -320,20 +312,18 @@ export function NodesListTable({
                     onClose={() => setMenuOpenKey(null)}
                     triggerRef={menuTriggerRef}
                     align="right"
-                    surfaceStyle={{ padding: "4px 0", minWidth: 160 }}
+                    surfaceClassName="wl-row-menu"
                   >
-                    <button
-                      type="button"
-                      className="wl-menu-item"
-                      style={menuItemStyleForDropdown}
+                    <ResourceRowMenuItem
+                      icon="edit"
                       disabled={rowBusy}
                       onClick={() => {
                         setMenuOpenKey(null);
                         actions.current.openEditTab(row);
                       }}
                     >
-                      <span style={{ marginRight: 8 }}>✎</span> Edit
-                    </button>
+                      Edit
+                    </ResourceRowMenuItem>
                   </DropdownMenuPortal>
                   )}
                 </div>

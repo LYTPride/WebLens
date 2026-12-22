@@ -8,7 +8,7 @@
 
 - 组件：`PodShell.tsx`
 - 终端：xterm + fit addon
-- **主题同步**：终端 `background` / `foreground` 从 `document.documentElement` 上 CSS 变量读取（与 `--wl-describe-table-bg`、`--wl-text-heading` 等对齐）；应用 `ThemeContext` 的 `theme` 变化后 **双帧重应用** xterm 主题并 `refresh`，避免与 `data-theme` 更新时序竞态导致的 **深浅色反转残留**（例如深色进入后切浅色仍黑底）。
+- **主题同步**使用 `--wl-terminal-bg`、`--wl-terminal-fg`、光标和选区颜色变量。切换主题后连续两帧应用配色并刷新 xterm，避免读取到旧主题。
 - 输入输出：
   - `term.onData` -> WebSocket send
   - WebSocket message -> `term.write`
@@ -21,8 +21,10 @@
 - 路由：`GET /api/clusters/:id/pods/:namespace/:pod/exec`
 - 机制：`remotecommand.NewSPDYExecutor`
 - 流转发：
-  - ws -> stdin pipe
-  - stdout/stderr -> ws binary message
+  - 默认连接沿用 200 列、40 行，输入帧直接进入 stdin。
+  - 新客户端请求 `?resize=v1`，收到服务端 `resize-v1` 文本确认后才发送尺寸。键盘输入走文本帧，尺寸走 4 字节二进制帧，由两个大端 uint16 依次表示列、行。隐藏标签不发送尺寸。服务端仅保留最新尺寸，连接结束时停止队列。
+  - stdout/stderr 通过二进制帧交给 xterm 流式解码，避免跨帧中文乱码。
+  - exec 正常结束发送 1000，异常结束发送 1011，权限或登录失效发送 1008。
 
 ## 重连机制
 
