@@ -179,6 +179,39 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
     }
     assert.ok(await page.locator("header").first().evaluate(el => el.scrollWidth <= el.clientWidth));
     await page.getByText("retrying", { exact: true }).first().waitFor();
+    await t.test("缺少原生 showModal 时可重复打开关于系统并保留作用域和筛选", async () => {
+      const platform = page.getByRole("button", { name: "平台配置", exact: true });
+      const about = page.getByRole("dialog", { name: "云镜智能体 CloudScope" });
+      const filter = page.getByPlaceholder("按 Reason / Message / 关联对象过滤");
+      await filter.fill("retrying");
+      const restore = await page.evaluateHandle(() => {
+        const original = HTMLDialogElement.prototype.showModal;
+        delete HTMLDialogElement.prototype.showModal;
+        return () => { HTMLDialogElement.prototype.showModal = original; };
+      });
+      try {
+        for (const close of ["Escape", "关闭"]) {
+          await platform.click();
+          await page.getByRole("button", { name: "关于系统" }).click();
+          await about.getByText("企业版").waitFor({ timeout: 2000 });
+          await page.keyboard.press("Shift+Tab");
+          assert.ok(await about.getByRole("button", { name: "关闭" }).evaluate(el => el === document.activeElement));
+          if (close === "Escape") await page.keyboard.press("Escape");
+          else await about.getByRole("button", { name: close }).click();
+          await about.waitFor({ state: "detached" });
+          assert.ok(await platform.evaluate(el => document.activeElement === el));
+          assert.equal(await trigger.getAttribute("title"), "MockScope（" + clusterName + " · demo）");
+          assert.equal(await filter.inputValue(), "retrying");
+          assert.ok(await page.getByText("retrying", { exact: true }).first().isVisible());
+          assert.equal(await start.isVisible(), false);
+        }
+        assert.deepEqual(errors, []);
+      } finally {
+        await restore.evaluate(fn => fn());
+        await restore.dispose();
+      }
+      await filter.clear();
+    });
     await t.test("顶栏作用域与列表对齐，品牌旁按钮可收起和展开侧栏", async () => {
       const sidebar = page.locator("#resource-sidebar");
       const heading = page.locator("main h3").first();
@@ -210,7 +243,17 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
     await page.getByText("checkout", { exact: true }).first().click();
     assert.equal(await page.getByText("checkout-other", { exact: true }).count(), 0);
     await page.getByText(/最近退出.*OOMKilled/).waitFor();
-    await t.test("从 Describe 打开日志时抽屉滑出，工作区滑入并支持最小化还原", async () => {
+    await t.test("从 Describe 打开日志时抽屉滑出，工作区滑入并支持最小化还原", async t => {
+      const restore = await page.evaluateHandle(() => {
+        const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "inert");
+        // Firefox 96 没有原生 inert，收起时仍要阻止工作区接收输入。
+        delete HTMLElement.prototype.inert;
+        return () => { if (descriptor) Object.defineProperty(HTMLElement.prototype, "inert", descriptor); };
+      });
+      t.after(async () => {
+        await restore.evaluate(fn => fn());
+        await restore.dispose();
+      });
       await page.evaluate(() => {
         window.panelSlides = [];
         document.addEventListener("transitionend", event => {
@@ -226,11 +269,21 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       assert.ok(await page.evaluate(() => window.panelSlides.includes("wl-describe-drawer")));
       const panel = page.locator(".wl-workspace-panel");
       const bounds = await panel.boundingBox();
-      await page.getByTitle("最小化", { exact: true }).click();
+      assert.ok(await panel.evaluate(async el => {
+        const content = el.querySelector(".wl-workspace-content");
+        const button = content.querySelector("button:enabled");
+        button.focus();
+        el.querySelector('[title="最小化"]').click();
+        await Promise.resolve();
+        button.focus();
+        return !content.contains(document.activeElement);
+      }));
       await page.getByText("old-log").waitFor({ state: "hidden" });
+      assert.equal(await panel.locator(".wl-workspace-content").getAttribute("inert"), "");
       await page.getByTitle("展开", { exact: true }).click();
       await page.waitForFunction(() => window.panelSlides.filter(name => name === "wl-workspace-panel").length === 3);
       assert.deepEqual(await panel.boundingBox(), bounds);
+      assert.equal(await panel.locator(".wl-workspace-content").getAttribute("inert"), null);
     });
     await page.getByText("← Events", { exact: true }).click();
     await page.getByText("retrying", { exact: true }).nth(1).waitFor();
@@ -520,8 +573,8 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
     await t.test("Shell 同步行列、跨帧中文与断线重连，文件操作跟随当前目录", async () => {
       await page.getByTitle("关闭全部", { exact: true }).click();
       const entries = [
-        { name: "app", type: "dir", size: -1 },
-        { name: "constructor", type: "file", size: 10 },
+        { name: "app", type: "dir", size: -1, group: "project-editors", gid: 0, permissions: "rwxr-sr-x" },
+        { name: "constructor", type: "file", size: 10, gid: 10001, permissions: "rw-r-----" },
         { name: "__proto__", type: "file", size: 123 },
       ];
       let slow;
@@ -556,6 +609,25 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       assert.match(await screen.innerText(), /测试终端/);
 
       const files = page.locator(".wl-files");
+      await files.getByRole("columnheader", { name: "属组" }).waitFor();
+      await files.getByRole("columnheader", { name: "权限" }).waitFor();
+      await files.getByTitle("project-editors (GID 0)").waitFor();
+      assert.deepEqual(await files.locator(".wl-file-group").allTextContents(), ["project-editors", "10001", "-"]);
+      assert.deepEqual(await files.locator(".wl-file-permissions").allTextContents(), ["rwxr-sr-x", "rw-r-----", "-"]);
+      const panel = page.locator(".wl-file-panel");
+      const original = await panel.evaluate(el => el.style.width);
+      for (const width of ["300px", "780px", original]) {
+        await panel.evaluate((el, w) => el.style.width = w, width);
+        await page.waitForFunction(() => {
+          const el = document.querySelector(".wl-file-panel");
+          return (getComputedStyle(el.querySelector("tr")).display === "grid") === (el.clientWidth <= 470);
+        });
+        assert.ok(await files.locator(".wl-file-list").evaluate(el => {
+          const heading = el.querySelector("th:nth-child(6)").getBoundingClientRect();
+          return el.scrollWidth === el.clientWidth && [...el.querySelectorAll(".wl-file-permissions")].every(cell =>
+            cell.scrollWidth <= cell.clientWidth && Math.abs(cell.getBoundingClientRect().left - heading.left) < 1);
+        }), width);
+      }
       const checkbox = files.getByLabel("选择 constructor");
       assert.equal(await checkbox.isChecked(), false);
       await checkbox.check();
@@ -675,6 +747,32 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       await rows.first().getByText("worker-500", { exact: true }).waitFor();
       assert.ok(await rows.count() < 50);
       const pane = page.locator(".wl-resource-table-body").locator("../..");
+      const fullHeight = await pane.evaluate(el => el.clientHeight);
+      await rows.first().getByTitle("操作", { exact: true }).click();
+      await page.locator(".wl-row-menu button").filter({ hasText: "Logs" }).click();
+      await page.getByRole("button", { name: "api", exact: true }).click();
+      await page.getByTitle("最小化", { exact: true }).click();
+      await page.locator(".wl-workspace-content").waitFor({ state: "hidden" });
+      const bar = page.locator(".wl-workspace-panel");
+      const checkLastRow = async () => {
+        await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+        await rows.last().getByText("worker-1", { exact: true }).waitFor();
+        const top = (await bar.boundingBox()).y;
+        const bottom = await pane.evaluate(el => el.getBoundingClientRect().bottom);
+        assert.ok(bottom < top, "列表底边 " + bottom + " 应高于工作区顶边 " + top);
+        assert.ok(await rows.last().evaluate(el => el.getBoundingClientRect().bottom) <= bottom + 1);
+        await rows.last().getByTitle("操作", { exact: true }).click({ trial: true });
+      };
+      await checkLastRow();
+      const minimizedHeight = await pane.evaluate(el => el.clientHeight);
+      await bar.locator(".wl-bottom-panel-tabs-scroll").evaluate(el => { el.style.paddingBottom = "28px"; });
+      await page.waitForFunction(height => document.querySelector(".wl-list-pane").clientHeight < height, minimizedHeight);
+      await bar.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+      await checkLastRow();
+      await page.getByTitle("关闭全部", { exact: true }).click();
+      await bar.waitFor({ state: "detached" });
+      assert.equal(await pane.evaluate(el => el.clientHeight), fullHeight);
+      await pane.evaluate(el => { el.scrollTop = 0; });
       const all = page.locator("thead input[type=checkbox]").first();
       await all.check();
       await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
@@ -737,7 +835,13 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       const input = page.getByPlaceholder("输入新的键值");
       await input.fill("dGVzdA==");
       await key.click();
-      await page.getByRole("option", { name: keys[0], exact: true }).click();
+      const first = page.getByRole("option", { name: keys[0], exact: true });
+      assert.ok(await first.evaluate(el => {
+        const panel = el.closest(".wl-select-panel").getBoundingClientRect();
+        const option = el.getBoundingClientRect();
+        return Math.abs((option.left - panel.left) - (panel.right - option.right)) <= 1;
+      }));
+      await first.click();
       assert.equal(await input.inputValue(), "dGVzdA==");
       await key.click();
       await page.keyboard.press("End");

@@ -101,6 +101,9 @@ export interface ContainerFileEntry {
   size: number;
   /** 修改时间（Unix 秒），后端 stat 得到；缺省表示未知 */
   mtime?: number;
+  group?: string;
+  gid?: number;
+  permissions?: string;
 }
 
 export interface ListContainerFilesResponse {

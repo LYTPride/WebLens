@@ -580,12 +580,13 @@ export const FileManagerPanel: React.FC<Props> = ({
                   onChange={() => setSelected(new Set(allSelected ? [] : items.map((it) => it.name)))}
                 />
               </th>
-              <th>名称</th><th>类型</th><th>大小</th><th>修改时间</th>
+              <th>名称</th><th>类型</th><th>大小</th>
+              <th>属组</th><th>权限</th><th>修改时间</th>
             </tr>
           </thead>
           <tbody className="wl-table-body">
             {!items.length && (
-              <tr><td colSpan={5} className="wl-file-message">
+              <tr><td colSpan={7} className="wl-file-message">
                 {loading ? "加载中…" : error ? <span role="alert">{error}</span> : "空目录"}
               </td></tr>
             )}
@@ -611,6 +612,10 @@ export const FileManagerPanel: React.FC<Props> = ({
                 </td>
                 <td>{it.type}</td>
                 <td>{it.type === "dir" ? "-" : sizeText(it.size)}</td>
+                <td className="wl-file-group" title={it.group && it.gid != null ? `${it.group} (GID ${it.gid})` : it.group || it.gid?.toString()}>
+                  {it.group ?? it.gid ?? "-"}
+                </td>
+                <td className="wl-file-permissions">{it.permissions || "-"}</td>
                 <td>{formatFileMtimeUnix(it.mtime)}</td>
               </tr>
             ))}

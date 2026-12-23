@@ -598,8 +598,7 @@ export function StatefulSetsListTable({
                                 hBr = "var(--wl-pill-danger-border)";
                                 hCol = "var(--wl-pill-danger-text)";
                               }
-                              const stsPodMenuAccent =
-                                "inset 2px 0 0 0 color-mix(in srgb, var(--wl-accent-sky) 45%, transparent)";
+                              const stsPodMenuAccent = "var(--wl-menu-row-accent)";
                               const rowShell: React.CSSProperties = {
                                 backgroundColor: abnormalRow ? "var(--wl-row-warning-tint)" : undefined,
                                 boxShadow: (() => {

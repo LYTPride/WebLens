@@ -1,6 +1,7 @@
 import { useWorkspaceGuard } from "../hooks/useWorkspaceGuard";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTheme } from "../theme/ThemeContext";
+import { setPanelInert } from "./PanelTransition";
 import { ShellIcon } from "./ShellIcon";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { WlPortal } from "./portal/WlPortal";
@@ -62,6 +63,19 @@ function ShellWorkspace({ tab, active, onClose }: { tab: PanelTab; active: boole
   const [intro, setIntro] = useState(!reducedMotion);
   const drag = useRef(0);
   const filePanel = useRef<HTMLElement>(null);
+
+  // 按实际可用宽度切换列布局，兼容没有 CSS 容器查询的浏览器。
+  React.useLayoutEffect(() => {
+    const panel = filePanel.current!;
+    const observer = new ResizeObserver(([entry]) => {
+      const w = entry.contentRect.width;
+      panel.classList.toggle("wl-file-wide", w > 610);
+      panel.classList.toggle("wl-file-narrow", w <= 470);
+      panel.classList.toggle("wl-file-compact", w <= 399);
+    });
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <div className="wl-shell-workspace">
@@ -159,15 +173,27 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
     };
   }, [dragging, onHeightRatioChange]);
 
+  const slotRef = useRef<HTMLDivElement>(null);
+  const tabBarRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
     const content = contentRef.current;
-    if (!content) return;
-    content.inert = minimized;
-    // 展开时测量标签栏，最小化时只做位移，避免触发终端和编辑器反复重排。
+    const slot = slotRef.current;
+    const tabBar = tabBarRef.current;
+    if (!content || !slot || !tabBar) return;
+    setPanelInert(content, minimized);
+    if (!minimized) return;
+
+    // 顶栏占位与面板位移共用实测高度，包含拖拽条、边框和标签滚动条。
     const panel = content.parentElement!;
-    if (!minimized) panel.style.setProperty("--wl-workspace-bar", (content.offsetTop + panel.clientTop) + "px");
-  }, [minimized, tabs.length]);
+    const measure = () => {
+      slot.style.setProperty("--wl-workspace-bar", (content.offsetTop + panel.clientTop) + "px");
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(tabBar);
+    return () => observer.disconnect();
+  }, [minimized]);
 
   const activeTabRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -178,7 +204,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
 
   if (tabs.length === 0) return null;
 
-  return (
+  const panel = (
     <div
       className="wl-workspace-panel"
       data-minimized={minimized}
@@ -253,6 +279,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
 
       {/* 标签栏 + 最小化/关闭全部 */}
       <div
+        ref={tabBarRef}
         style={{
           display: "flex",
           alignItems: "center",
@@ -345,6 +372,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
         <div
           ref={contentRef}
           className="wl-workspace-content"
+          aria-hidden={minimized}
           style={{
             flex: 1,
             minHeight: 0,
@@ -426,6 +454,12 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
           ))}
         </div>
       )}
+    </div>
+  );
+
+  return (
+    <div ref={slotRef} style={{ flexShrink: 0, height: minimized ? "var(--wl-workspace-bar)" : 0 }}>
+      {panel}
     </div>
   );
 };

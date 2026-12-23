@@ -211,10 +211,8 @@ button.wl-confirm-btn-danger:active:not(:disabled) {
 .wl-panel-motion[data-closing="true"] .wl-workspace-panel { transform: translateY(100%); }
 .wl-panel-motion[data-closing="true"] .wl-describe-drawer { transform: translateX(100%); }
 .wl-panel-motion[data-closing="true"] .wl-describe-backdrop { opacity: 0; }
-@starting-style {
-  .wl-panel-motion .wl-workspace-panel { transform: translateY(100%); }
-  .wl-panel-motion .wl-describe-drawer { transform: translateX(100%); }
-  .wl-panel-motion .wl-describe-backdrop { opacity: 0; }
+.wl-panel-motion[inert] *, .wl-workspace-content[inert] {
+  pointer-events: none;
 }
 
 /* 底栏标签横向滚动：略矮横条 + 内联 padding-bottom，减少悬停/拖动 thumb 盖住标题 */
@@ -417,7 +415,7 @@ th.wl-table-select-th input[type="checkbox"] {
  */
 .wl-table-body tr.wl-table-row.wl-table-row--menu-open {
   background-color: var(--wl-bg-row-hover) !important;
-  box-shadow: inset 2px 0 0 0 color-mix(in srgb, var(--wl-accent-sky) 45%, transparent) !important;
+  box-shadow: var(--wl-menu-row-accent) !important;
 }
 
 /* Shell 右侧文件管理：首次自动展开时标题区轻量引导（约 1.5s 淡入淡出，不闪烁） */
@@ -445,14 +443,14 @@ th.wl-table-select-th input[type="checkbox"] {
 /* 资源主表与展开子表共用的行操作按钮 */
 .wl-pod-menu-trigger,
 .wl-table-menu-trigger {
-  background-color: color-mix(in srgb, var(--wl-ink) 9%, var(--wl-bg-table));
-  color: color-mix(in srgb, var(--wl-ink) 55%, var(--wl-text-heading));
+  background-color: var(--wl-menu-trigger-bg);
+  color: var(--wl-menu-trigger-text);
   font-weight: 700;
   transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-  border: 1px solid color-mix(in srgb, var(--wl-ink) 32%, var(--wl-border-strong));
+  border: 1px solid var(--wl-menu-trigger-border);
 }
 :is(.wl-pod-menu-trigger, .wl-table-menu-trigger):hover:where(:enabled) {
-  background-color: color-mix(in srgb, var(--wl-ink) 17%, var(--wl-bg-table));
+  background-color: var(--wl-menu-trigger-hover);
   color: var(--wl-ink);
   border-color: var(--wl-ink);
 }
@@ -608,6 +606,7 @@ th.wl-table-select-th input[type="checkbox"] {
   border-radius: 10px;
 }
 .wl-select-option {
+  margin-inline-start: var(--wl-scrollbar-width, 0px);
   position: relative;
   padding: 7px 28px 7px 9px;
   border-radius: 6px;
@@ -1685,9 +1684,18 @@ button.wl-list-inline-alert {
 .wl-diagnostic-row { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--wl-border-subtle); }
 .wl-diagnostic-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 5px; }
 
-.wl-about::backdrop { background: var(--wl-overlay-scrim); }
+.wl-about-backdrop {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--wl-overlay-scrim);
+}
 .wl-about {
-  background: var(--wl-panel-header);
+  background-color: var(--wl-bg-elevated);
+  background-image: var(--wl-panel-header);
+  max-height: 92vh;
+  overflow: auto;
   box-shadow: var(--wl-shadow-modal);
   width: 430px;
   color: var(--wl-text-heading);
@@ -1701,7 +1709,7 @@ button.wl-list-inline-alert {
 .wl-about dl { display: grid; grid-template-columns: auto 1fr; gap: 14px 24px; padding: 16px 0; border-block: 1px solid var(--wl-border-subtle); font-size: 13px; }
 .wl-about dt { color: var(--wl-text-secondary); }
 .wl-about dd { margin: 0; }
-.wl-about form { text-align: right; }
+.wl-about-actions { text-align: right; }
 
 .wl-workbench-header {
   background-image: var(--wl-panel-header);
@@ -1834,6 +1842,11 @@ button.wl-list-inline-alert {
   padding: 9px 16px;
   font-weight: 600;
   cursor: pointer;
+}
+@supports not (container-type: inline-size) {
+  @media (max-width: 1200px) {
+    .wl-quick-start__intro svg { display: none; }
+  }
 }
 @container (max-width: 850px) {
   .wl-quick-start__intro svg { display: none; }

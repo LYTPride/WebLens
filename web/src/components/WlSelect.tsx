@@ -26,6 +26,17 @@ export function WlSelect<T extends string | number>({ label, value, options, wid
     if (next !== value) onChange(next);
   };
 
+  React.useLayoutEffect(() => {
+    if (!open || CSS.supports("scrollbar-gutter: stable both-edges")) return;
+    const list = document.getElementById(listId)!;
+    // 旧版 Firefox 仅在滚动条所在侧占位，另一侧按实测宽度补齐。
+    const observer = new ResizeObserver(() => {
+      list.style.setProperty("--wl-scrollbar-width", list.offsetWidth - list.clientWidth + "px");
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [open, listId]);
+
   useEffect(() => {
     if (open) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: "nearest" });
     else setActive(null);

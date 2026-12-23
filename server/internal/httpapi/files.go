@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +28,10 @@ type fileEntry struct {
 	Type string `json:"type"` // "file" | "dir"
 	Size int64  `json:"size"` // -1 表示未知；dir 通常为 -1
 	// Mtime 为可选的修改时间（Unix 秒），由 stat -c %Y 取得；nil 表示未知
-	Mtime *int64 `json:"mtime,omitempty"`
+	Mtime       *int64  `json:"mtime,omitempty"`
+	Group       string  `json:"group,omitempty"`
+	GID         *uint32 `json:"gid,omitempty"`
+	Permissions string  `json:"permissions,omitempty"`
 }
 
 type listFilesResponse struct {
@@ -42,7 +46,7 @@ cd "$1" || exit 2
 [ -r . ] || { printf 'Permission denied\n' >&2; exit 2; }
 for n in .[!.]* ..?* *; do
     [ -e "./$n" ] || [ -L "./$n" ] || continue
-    meta=$(stat -c '%s %Y' "./$n" 2>/dev/null) || meta='-1 '
+    meta=$(stat -c '%s %Y %A %g %G' "./$n" 2>/dev/null) || meta='-1 '
     kind=file
     size=${meta%% *}
     if [ -d "./$n" ] && [ ! -L "./$n" ]; then
@@ -442,17 +446,27 @@ func parseFileEntries(out string) []fileEntry {
 			log.Printf("[files] parseFileEntries warn: parse size failed line=%q", trunc)
 		}
 
-		var mtime *int64
+		entry := fileEntry{Name: name, Type: typ, Size: size}
 		if len(parts) >= 4 {
-			ms := strings.TrimSpace(parts[3])
-			if ms != "" {
-				if v, err := parseInt64(ms); err == nil {
-					mtime = &v
+			// 旧记录只含 mtime。组名放在末尾，保留其内部的空格。
+			meta := strings.SplitN(strings.TrimSpace(parts[3]), " ", 4)
+			if sec, err := strconv.ParseInt(meta[0], 10, 64); err == nil {
+				entry.Mtime = &sec
+			}
+			if len(meta) >= 2 && len(meta[1]) == 10 {
+				entry.Permissions = meta[1][1:] // %A 首位是文件类型
+			}
+			if len(meta) >= 3 {
+				if id, err := strconv.ParseUint(meta[2], 10, 32); err == nil {
+					gid := uint32(id)
+					entry.GID = &gid
 				}
 			}
+			if len(meta) == 4 && meta[3] != "UNKNOWN" && meta[3] != "?" {
+				entry.Group = meta[3]
+			}
 		}
-
-		items = append(items, fileEntry{Name: name, Type: typ, Size: size, Mtime: mtime})
+		items = append(items, entry)
 	}
 	return items
 }

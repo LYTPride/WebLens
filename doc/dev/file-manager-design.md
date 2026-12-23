@@ -30,8 +30,8 @@
 
 ## 列表数据与列目录输出
 
-- 列目录响应中每项除 `name` / `type` / `size` 外，可选字段 **`mtime`**（Unix 秒，修改时间），由容器内 `stat -c '%s %Y'` 取得；解析不到则为缺省。
-- Shell 脚本用制表符分隔字段，每条记录以 `\n\0` 结束。从右侧识别类型、大小、修改时间，保留文件名中的制表符和换行。字段约定见 `server/internal/httpapi/files.go`；前端类型 `ContainerFileEntry` 见 `web/src/api.ts`。
+- 每个条目调用一次 `stat -c '%s %Y %A %g %G'`。除 `name`、`type`、`size` 外，响应可包含 `mtime`（Unix 秒）、`permissions`（去掉文件类型前缀的九位权限串）、`gid`（含 0）和 `group`（组名）。组名未知时前端显示 GID，缺少 `stat` 时仍可列出文件和目录。
+- Shell 脚本用制表符分隔字段，每条记录以 `\n\0` 结束。从右侧识别类型、大小和元数据，保留文件名中的制表符和换行。元数据依次存放修改时间、权限、GID 和组名，组名可以含空格。解析器兼容仅有修改时间的旧记录。字段约定见 `server/internal/httpapi/files.go`，前端类型 `ContainerFileEntry` 见 `web/src/api.ts`。
 
 ## 后端接口
 

@@ -98,11 +98,44 @@ func TestListFilesScript(t *testing.T) {
 		entries[item.Name] = item
 	}
 	for _, name := range names {
-		if item := entries[name]; item.Type != "file" || item.Size != 3 || item.Mtime == nil {
+		if item := entries[name]; item.Type != "file" || item.Size != 3 || item.Mtime == nil || item.Group == "" || item.Permissions != "rw-------" {
 			t.Errorf("file %q: %+v", name, item)
 		}
 	}
-	if entries["..logs"].Type != "dir" {
-		t.Fatal("missing directory")
+	if item := entries["..logs"]; item.Type != "dir" || item.Group == "" || item.Permissions != "rwx------" {
+		t.Errorf("directory: %+v", item)
+	}
+}
+
+func TestFileGroupAndPermissions(t *testing.T) {
+	items := parseFileEntries("a\tb\tdir\t-1\t1713000000 drwxr-sr-t 0 dev team\n\x00" +
+		"f\tfile\t10\t1713000001 -rw-r----- 10001 UNKNOWN\n\x00" +
+		"old\tfile\t20\t1713000002\n\x00")
+	if len(items) != 3 {
+		t.Fatalf("expected 3 items, got %+v", items)
+	}
+	if d := items[0]; d.Name != "a\tb" || d.Group != "dev team" || d.GID == nil || *d.GID != 0 || d.Permissions != "rwxr-sr-t" {
+		t.Errorf("directory with special permissions: %+v", d)
+	}
+	if f := items[1]; f.Group != "" || f.GID == nil || *f.GID != 10001 || f.Permissions != "rw-r-----" {
+		t.Errorf("unmapped group: %+v", f)
+	}
+	if f := items[2]; f.Group != "" || f.GID != nil || f.Permissions != "" || f.Mtime == nil || *f.Mtime != 1713000002 {
+		t.Errorf("legacy metadata: %+v", f)
+	}
+}
+
+func TestListFilesWithoutStat(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "app"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", listFilesScript, "list", dir)
+	cmd.Env = []string{"PATH=" + dir}
+	out, err := cmd.Output()
+	items := parseFileEntries(string(out))
+	if err != nil || len(items) != 1 || items[0].Name != "app" || items[0].Type != "dir" ||
+		items[0].Group != "" || items[0].GID != nil || items[0].Permissions != "" {
+		t.Fatalf("listing without stat: %v %+v", err, items)
 	}
 }

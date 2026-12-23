@@ -4006,7 +4006,10 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)} />}
+      {aboutOpen && <AboutDialog onClose={() => {
+        setAboutOpen(false);
+        platformMenuTriggerRef.current?.focus({ preventScroll: true });
+      }} />}
       {accessModalOpen && (
         <React.Suspense fallback="正在加载权限配置…">
           <AdminAccessModal

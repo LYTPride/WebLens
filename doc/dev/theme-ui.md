@@ -9,6 +9,16 @@
 - **持久化**：`web/src/theme/themeStorage.ts`（localStorage 偏好；未保存时可跟随系统 `prefers-color-scheme`）。
 - **样式变量**：`web/src/theme/tokens.css` 在 `[data-theme="dark"]` / `[data-theme="light"]` 下定义 `--wl-*` 语义色；业务组件优先使用变量，避免硬编码十六进制。
 
+## Firefox 96 兼容性检查
+
+本次使用 Linux 版 Firefox 96.0.2、前端生产构建和模拟接口验证。Windows 10 实机仍需复测系统字体、显示缩放和滚动条宽度对布局的影响。
+
+- 在「权限配置 → 审计记录」分别打开短列表和带滚动条的长列表。用方向键移动高亮，确认选项与面板左右边缘的距离相同。
+- 从 Pod 详情打开日志，最小化工作区并滚动到资源列表底部。确认末行操作按钮可见，收起动画期间焦点无法回到日志控件，展开后仍显示原标签。
+- 面板渐变、三点按钮和下拉高亮使用按主题预先计算的颜色。Firefox 96 会接受包含 `color-mix()` 的自定义属性，但在应用到背景、边框时无法解析。检查深浅主题下的实际渲染颜色。
+- 「关于系统」通过 `WlPortal` 展示。验证时先选择作用域并过滤资源，重复打开弹窗，用关闭按钮和 Escape 分别关闭，确认筛选条件和触发按钮焦点保留。
+- 文件管理用 `ResizeObserver` 读取面板宽度。在 470 px 及以下将类型、大小、修改时间移到第二行。拖动分隔条跨过断点时，检查属组和权限与表头对齐且无横向溢出。
+
 ## 认证入口
 
 - **登录 / 首次改密页**：`AuthGate.tsx` 使用固定深色双栏布局，不跟随工作台深浅主题，也不显示主题切换按钮。左侧 `wl-auth-hero` 为视频背景与居中品牌文案；右侧 `wl-auth-panel` 承载登录或首次改密表单。
@@ -24,7 +34,7 @@
 
 ## 权限与平台配置
 
-两类弹窗共用 `web/src/theme/settings.css`。输入框和下拉按钮的焦点框向内绘制，避免滚动容器裁掉边缘。下拉列表通过 `scrollbar-gutter: stable both-edges` 在两侧预留等宽空间，使选项高亮保持居中。
+两类弹窗共用 `web/src/theme/settings.css`。输入框和下拉按钮的焦点框向内绘制，避免滚动容器裁掉边缘。下拉列表通过 `scrollbar-gutter: stable both-edges` 在两侧预留等宽空间，使选项高亮保持居中。Firefox 96 不支持该属性，`WlSelect` 按实测滚动条宽度调整选项左侧外边距，避免改动滚动容器自身尺寸而触发重复布局。
 
 ## 左侧导航与顶栏对齐
 
@@ -41,7 +51,7 @@
 ## 全局按钮与底栏标签 hover
 
 - **原生 `button` 默认 hover**：`global.css` 对绝大多数未单独设计 hover 的按钮使用 **`inset` 叠层**，颜色变量 **`--wl-btn-overlay-hover`**（在 `tokens.css` 中按主题定义）；已有专用样式的按钮通过选择器排除（如 `.wl-menu-item`、`.wl-sidebar-resource-item`、`.wl-pod-menu-trigger`、**`.wl-bulk-btn`** 等）。需关闭叠层时可加 class **`wl-btn--no-hover-overlay`**。确认/输入弹窗主操作按钮使用 **`wl-confirm-btn-primary` / `wl-confirm-btn-danger`** 等单独提亮，避免叠层压在饱和色上发灰。
-- **面板动效**由 `PanelTransition.tsx` 和 `global.css` 管理。工作区沿纵轴、Describe 沿横轴移动。关闭时通过 `inert` 禁止退场内容继续响应输入，动画结束后卸载。最小化保留标签实例和 Shell 连接。开启「减少动态效果」时跳过滑动。
+- **面板动效**由 `PanelTransition.tsx` 和 `global.css` 管理。工作区沿纵轴、Describe 沿横轴移动。挂载时先计算收起位置，再切换到展开位置。关闭时通过 `inert` 禁止退场内容继续响应输入，动画结束后卸载。Firefox 96 通过 CSS 阻止指针操作，并在退场期间移除控件焦点。最小化保留标签实例和 Shell 连接。开启「减少动态效果」时跳过滑动。
 - **底部标签栏（Shell / Logs / YAML）**：`BottomPanel.tsx` 中每个标签为 **`div.wl-bottom-panel-tab`**，激活为 **`wl-bottom-panel-tab--active`**；hover 与全局按钮共用 **`--wl-btn-overlay-hover`** 叠层，激活态使用 **`var(--wl-bg-control)`**，层次为 active > hover > normal，不改变边框宽度以免布局抖动。
 - **底部标签「内容区」布局**：每个标签对应的内容容器为 **纵向 flex**（`flexDirection: "column"` + `minWidth: 0`），使 Shell / Logs / YAML 等在**横向**上被 stretch 铺满底栏宽度；若误用默认横向 flex，Logs 等子树会只占据内容宽度而出现右侧留白（修复说明见 `doc/dev/changelog.md`「底部工作区：Logs 标签页横向铺满」）。
 
