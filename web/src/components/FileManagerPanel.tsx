@@ -14,6 +14,9 @@ import {
   formatTransferBytes,
   type TransferTask,
 } from "./FileTransferTasksPanel";
+import { ResizableTh } from "./ResizableTh";
+import { ResourceTableBody } from "./ResourceTableBody";
+import { sortByState, type ResourceListSortState } from "../utils/resourceListSort";
 import { ShellIcon } from "./ShellIcon";
 import { WlPortal } from "./portal/WlPortal";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -27,6 +30,18 @@ type Props = {
   container: string;
   expanded: boolean;
 };
+
+type FileSortKey = "name" | "type" | "size" | "group" | "mtime";
+const fileCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+function fileSortValue(item: ContainerFileEntry, key: FileSortKey) {
+  switch (key) {
+    case "size": return item.type === "file" && item.size >= 0 ? item.size : undefined;
+    case "mtime": return item.mtime != null && item.mtime >= 0 ? item.mtime : undefined;
+    case "group": return item.group ?? item.gid?.toString();
+    default: return item[key];
+  }
+}
 
 function joinPath(dir: string, name: string): string {
   if (!dir) return name;
@@ -67,6 +82,23 @@ export const FileManagerPanel: React.FC<Props> = ({
   const [pathInput, setPathInput] = useState(currentPath);
   const [addressBarMode, setAddressBarMode] = useState<"breadcrumb" | "edit">("breadcrumb");
   const [items, setItems] = useState<ContainerFileEntry[]>([]);
+  const [sort, setSort] = useState<ResourceListSortState<FileSortKey>>(null);
+  const sortedItems = useMemo(() => sortByState(items, sort, (a, b, key) => {
+    const left = fileSortValue(a, key);
+    const right = fileSortValue(b, key);
+    // sortByState 会反转降序比较结果，始终把显示为「-」的条目留在末尾。
+    if (left == null || right == null) {
+      return (Number(left == null) - Number(right == null)) * (sort?.direction === "desc" ? -1 : 1);
+    }
+    return typeof left === "number" && typeof right === "number"
+      ? left - right : fileCollator.compare(String(left), String(right));
+  }), [items, sort]);
+  const sortHeader = (key: FileSortKey, label: string) => (
+    <ResizableTh label={label} sort={{
+      direction: sort?.key === key ? sort.direction : null,
+      onChange: direction => setSort({ key, direction }),
+    }} />
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState(new Set<string>());
@@ -580,18 +612,22 @@ export const FileManagerPanel: React.FC<Props> = ({
                   onChange={() => setSelected(new Set(allSelected ? [] : items.map((it) => it.name)))}
                 />
               </th>
-              <th>名称</th><th>类型</th><th>大小</th>
-              <th>属组</th><th>权限</th><th>修改时间</th>
+              {sortHeader("name", "名称")}
+              {sortHeader("type", "类型")}
+              {sortHeader("size", "大小")}
+              {sortHeader("group", "属组")}
+              <th>权限</th>
+              {sortHeader("mtime", "修改时间")}
             </tr>
           </thead>
-          <tbody className="wl-table-body">
-            {!items.length && (
-              <tr><td colSpan={7} className="wl-file-message">
+          <ResourceTableBody rows={sortedItems} sort={sort} inputs={it => [selected.has(it.name)]}
+            placeholder={!items.length && (
+              <tr data-placeholder=""><td colSpan={7} className="wl-file-message">
                 {loading ? "加载中…" : error ? <span role="alert">{error}</span> : "空目录"}
               </td></tr>
-            )}
-            {items.map((it) => (
-              <tr key={it.name} className="wl-table-row" data-selected={selected.has(it.name)}>
+            )}>
+            {it => (
+              <tr className="wl-table-row" data-selected={selected.has(it.name)}>
                 <td>
                   <input type="checkbox" checked={selected.has(it.name)} aria-label={"选择 " + it.name}
                     onChange={() => setSelected((prev) => {
@@ -618,8 +654,8 @@ export const FileManagerPanel: React.FC<Props> = ({
                 <td className="wl-file-permissions">{it.permissions || "-"}</td>
                 <td>{formatFileMtimeUnix(it.mtime)}</td>
               </tr>
-            ))}
-          </tbody>
+            )}
+          </ResourceTableBody>
         </table>
       </div>
 

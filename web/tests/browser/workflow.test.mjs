@@ -574,8 +574,10 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       await page.getByTitle("关闭全部", { exact: true }).click();
       const entries = [
         { name: "app", type: "dir", size: -1, group: "project-editors", gid: 0, permissions: "rwxr-sr-x" },
-        { name: "constructor", type: "file", size: 10, gid: 10001, permissions: "rw-r-----" },
-        { name: "__proto__", type: "file", size: 123 },
+        { name: "constructor", type: "file", size: 10, mtime: 60, gid: 10001, permissions: "rw-r-----" },
+        { name: "__proto__", type: "file", size: 123, mtime: 30 },
+        { name: "log10", type: "file", size: 1024, mtime: 0, gid: 9 },
+        { name: "log2", type: "file", size: 0, mtime: 90, group: "admin" },
       ];
       let slow;
       await page.route("**/files?*", async route => {
@@ -612,8 +614,8 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       await files.getByRole("columnheader", { name: "属组" }).waitFor();
       await files.getByRole("columnheader", { name: "权限" }).waitFor();
       await files.getByTitle("project-editors (GID 0)").waitFor();
-      assert.deepEqual(await files.locator(".wl-file-group").allTextContents(), ["project-editors", "10001", "-"]);
-      assert.deepEqual(await files.locator(".wl-file-permissions").allTextContents(), ["rwxr-sr-x", "rw-r-----", "-"]);
+      assert.deepEqual(await files.locator(".wl-file-group").allTextContents(), ["project-editors", "10001", "-", "9", "admin"]);
+      assert.deepEqual(await files.locator(".wl-file-permissions").allTextContents(), ["rwxr-sr-x", "rw-r-----", "-", "-", "-"]);
       const panel = page.locator(".wl-file-panel");
       const original = await panel.evaluate(el => el.style.width);
       for (const width of ["300px", "780px", original]) {
@@ -623,6 +625,8 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
           return (getComputedStyle(el.querySelector("tr")).display === "grid") === (el.clientWidth <= 470);
         });
         assert.ok(await files.locator(".wl-file-list").evaluate(el => {
+          const buttons = el.querySelectorAll("th .wl-sort-header");
+          if (buttons.length !== 5 || [...buttons].some(b => !b.offsetWidth || b.firstChild.scrollWidth > b.firstChild.clientWidth)) return false;
           const heading = el.querySelector("th:nth-child(6)").getBoundingClientRect();
           return el.scrollWidth === el.clientWidth && [...el.querySelectorAll(".wl-file-permissions")].every(cell =>
             cell.scrollWidth <= cell.clientWidth && Math.abs(cell.getBoundingClientRect().left - heading.left) < 1);
@@ -631,6 +635,32 @@ test("事件精确定位、异常容器日志和返回路径", async t => {
       const checkbox = files.getByLabel("选择 constructor");
       assert.equal(await checkbox.isChecked(), false);
       await checkbox.check();
+      const names = () => files.locator(".wl-file-name").allTextContents();
+      const sortBy = async (label, direction = "ascending") => {
+        const header = files.getByRole("columnheader", { name: label, exact: true });
+        await header.click({ position: { x: 2, y: 3 } });
+        assert.equal(await header.getAttribute("aria-sort"), direction);
+      };
+      const animations = () => files.locator("tbody tr").evaluateAll(rows => rows.flatMap(row =>
+        row.getAnimations().map(a => a.effect.getKeyframes()[0].transform ? "slide" : a.id)));
+      await sortBy("大小");
+      assert.ok((await animations()).includes("slide"));
+      assert.deepEqual(await names(), ["log2", "constructor", "__proto__", "log10", "app"]);
+      await page.getByRole("button", { name: "减少动态效果" }).click();
+      await sortBy("大小", "descending");
+      const reduced = await animations();
+      assert.ok(reduced.includes("wl-sort-highlight") && !reduced.includes("slide"));
+      assert.deepEqual(await names(), ["log10", "__proto__", "constructor", "log2", "app"]);
+      await page.getByRole("button", { name: "增强动态效果" }).click();
+      await sortBy("名称");
+      assert.deepEqual((await names()).filter(n => n.startsWith("log")), ["log2", "log10"]);
+      await sortBy("属组");
+      assert.deepEqual(await names(), ["log10", "constructor", "log2", "app", "__proto__"]);
+      await sortBy("类型");
+      assert.deepEqual(await names(), entries.map(it => it.name));
+      await sortBy("修改时间");
+      assert.deepEqual(await names(), ["log10", "__proto__", "constructor", "log2", "app"]);
+      assert.ok(await checkbox.isChecked());
       await files.getByRole("button", { name: "重命名" }).click();
       const dialog = page.getByRole("dialog");
       await dialog.getByRole("textbox").fill("../other");
