@@ -381,6 +381,10 @@ th.wl-table-sticky-head[aria-sort]:hover {
   background-color: var(--wl-bg-table-header-hover) !important;
 }
 
+[data-theme="dark"] th.wl-table-sticky-head[aria-sort]:hover .wl-sort-header {
+  color: var(--wl-text-heading);
+}
+
 th.wl-table-select-th {
   background-color: var(--wl-bg-table-header);
 }

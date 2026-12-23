@@ -3,7 +3,7 @@ import { mountedRows, useTableWindow } from "../hooks/useTableWindow";
 import { useTheme } from "../theme/ThemeContext";
 import type { ResourceListSortState } from "../utils/resourceListSort";
 
-type Row = { metadata?: { uid?: string; namespace?: string; name?: string } };
+type Row = { name?: string; metadata?: { uid?: string; namespace?: string; name?: string } };
 type Props<T extends Row> = {
   rows: T[];
   sort: ResourceListSortState<string> | "default";
@@ -13,8 +13,8 @@ type Props<T extends Row> = {
   children: (row: T) => React.ReactNode;
 };
 
-function rowKey({ metadata }: Row) {
-  return metadata?.uid || `${metadata?.namespace ?? ""}/${metadata?.name}`;
+function rowKey({ metadata, name }: Row) {
+  return metadata?.uid || `${metadata?.namespace ?? ""}/${metadata?.name ?? name}`;
 }
 
 export function useRowActions<T>(actions: T) {
@@ -45,7 +45,7 @@ export function ResourceTableBody<T extends Row>({ rows, sort, placeholder, inpu
       {placeholder}
       {spacer(above)}
       {rows.slice(start, end).map(row => {
-        const key = `${row.metadata?.namespace ?? ""}/${row.metadata?.name ?? ""}`;
+        const key = `${row.metadata?.namespace ?? ""}/${row.metadata?.name ?? row.name ?? ""}`;
         return <CachedRow key={rowKey(row)} row={row} inputs={inputs(row, key)} render={children} />;
       })}
       {spacer(below)}

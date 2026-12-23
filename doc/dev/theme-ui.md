@@ -43,6 +43,10 @@
 - 侧栏资源按钮 `button.wl-sidebar-resource-item` 保持单行。选中项用左侧强调线、底色和中等字重区分。调整字号或间距时，检查出现滚动条后 **Persistent Volume Claims** 在悬停、选中和移出时均完整可见，行高保持一致。
 - **v1 隐藏入口**：`web/src/utils/v1HiddenViews.ts` 中的 `V1_HIDDEN_VIEWS` 用于侧栏过滤与视图回退；当前 **Nodes** 等入口可按需隐藏，**业务逻辑与 API 仍保留**，恢复时从集合中移除即可。
 
+## 可排序表头
+
+资源列表和文件管理共用 `ResizableTh`。带 `aria-sort` 的表头支持整格点击，鼠标悬停时使用 `--wl-bg-table-header-hover`。深色模式下，表头文字同时提亮为 `--wl-text-heading`。移出后恢复原有配色，排序方向保持不变。文件管理的「权限」列和全选列不显示排序高亮。
+
 ## 行操作按钮与卡片滚动条
 
 - 资源主表和展开子表共用 `.wl-table-menu-trigger`。默认显示浅色填充和圆形边框，悬停时加深轮廓，键盘聚焦时显示外圈。菜单展开期间，`.wl-table-row--menu-open` 让按钮保持主题强调色填充，鼠标移入菜单后仍可辨认操作行。

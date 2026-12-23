@@ -6,11 +6,12 @@ import { Z_INDEX } from "../constants/zLayers";
 export interface ResizableThProps {
   label: React.ReactNode;
   sort?: { initialDirection?: SortDirection; direction: SortDirection | null; onChange: (direction: SortDirection) => void };
-  width: number;
+  /** 省略时由表格 CSS 控制列宽和定位。 */
+  width?: number;
   /** 表头基础样式（与页面 th 一致） */
-  thBase: React.CSSProperties;
+  thBase?: React.CSSProperties;
   sticky?: boolean;
-  onResizeStart: (e: React.MouseEvent) => void;
+  onResizeStart?: (e: React.MouseEvent) => void;
 }
 
 /**
@@ -30,7 +31,7 @@ export const ResizableTh: React.FC<ResizableThProps> = ({
     <th
       aria-sort={!sort ? undefined : sort.direction === "asc" ? "ascending" : sort.direction === "desc" ? "descending" : "none"}
       className={sticky ? "wl-table-sticky-head" : undefined}
-      style={{
+      style={width == null ? undefined : {
         ...thBase,
         ...(sticky
           ? {
@@ -74,7 +75,7 @@ export const ResizableTh: React.FC<ResizableThProps> = ({
         </span>
         {sort && <ResourceSortArrows activeDirection={sort.direction} />}
       </Content>
-      <div
+      {onResizeStart && <div
         role="presentation"
         onMouseDown={onResizeStart}
         style={{
@@ -87,7 +88,7 @@ export const ResizableTh: React.FC<ResizableThProps> = ({
           userSelect: "none",
         }}
         title="拖拽调整列宽"
-      />
+      />}
     </th>
   );
 };
