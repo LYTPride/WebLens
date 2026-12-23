@@ -9,6 +9,24 @@ export function QuickStart({ openScopeMenu }: { openScopeMenu: () => void }) {
           <p>搜索作用域别名、集群名或命名空间，确认目标环境后，点击行末的「应用」。</p>
         </div>
         <button type="button" onClick={openScopeMenu}>选择作用域 →</button>
+        <svg aria-hidden="true" viewBox="0 0 320 180" fill="none" strokeLinejoin="round">
+          <defs>
+            <pattern id="scope-grid" width="64" height="32" patternUnits="userSpaceOnUse">
+              <path d="M0 16 32 0l32 16-32 16z" stroke="#87cbff" opacity=".18" />
+            </pattern>
+            <g id="scope-cube" stroke="#aff7ff" strokeWidth="1.2">
+              <path d="m0-22 38 19v42L0 58l-38-19V-3Z" fill="#1363a8" />
+              <path d="M0 16 38-3v42L0 58Z" fill="#0c385f" />
+              <path d="M0-22 38-3 0 16-38-3Z" fill="#22aabd" />
+              <path d="m-28 14 16 8m-16 0 10 5" strokeWidth="3" />
+            </g>
+          </defs>
+          <path fill="url(#scope-grid)" d="M0 0h320v180H0z" />
+          <path d="m8 128 152-76 136 68m-44-84L56 134l72 36 176-88" stroke="#5fe8ec" />
+          <use href="#scope-cube" transform="translate(160 44)" />
+          <use href="#scope-cube" transform="translate(108 96) scale(.86)" />
+          <use href="#scope-cube" transform="translate(210 106) scale(.86)" />
+        </svg>
       </div>
 
       <h3>认识工作台</h3>

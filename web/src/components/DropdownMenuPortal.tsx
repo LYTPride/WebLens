@@ -37,7 +37,11 @@ export function DropdownMenuPortal({
   repositionKey,
 }: DropdownMenuPortalProps) {
   const panelRef = useRef<HTMLDivElement>(null);
-  useEscapeToClose(onClose, true);
+  const rowMenu = surfaceClassName === "wl-row-menu";
+  useEscapeToClose(() => {
+    if (rowMenu) triggerRef.current?.focus({ preventScroll: true });
+    onClose();
+  }, true);
 
   const layout = useFloatingDropdownPosition({
     triggerRef,
@@ -45,6 +49,13 @@ export function DropdownMenuPortal({
     align,
     contentKey: repositionKey,
   });
+
+  const positioned = layout != null;
+  React.useLayoutEffect(() => {
+    if (rowMenu && positioned && triggerRef.current?.matches(":focus-visible")) {
+      panelRef.current?.querySelector<HTMLButtonElement>("button:enabled:not([hidden])")?.focus();
+    }
+  }, [rowMenu, positioned, triggerRef]);
 
   const positionedVisible =
     layout != null

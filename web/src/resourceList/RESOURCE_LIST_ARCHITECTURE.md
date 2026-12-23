@@ -14,7 +14,7 @@ raw cache    ──►  derive（Status / 健康 / 排序键等）──► filt
 - **watch**：增量源；事件到达后应 **立即** 调用 `applyPodWatchEvent` / `applyK8sNamespacedWatchEvent` 写入 raw cache，**不**经过 TTL 阻塞。
 - **作用域内复用**：常规命名空间列表用最近一次成功加载的 scope 和 nonce 判断是否可先展示缓存。恢复订阅时用快照补齐缺口。
 - **派生**：如 Pod 表格 Status 用 `getPodStatusInfo(pod)`；健康提示用 `pod.healthLabel`（由后端 list/watch 计算）；**勿**把仅展示用的字符串当作唯一缓存字段。
-- **列表主标题（UI）**：`App.tsx` 中为 **`viewTitle[currentView] · namespace / 过滤后条数`**，**不**在标题中重复集群 ID / 作用域括号（与页面上方「集群与命名空间 · 当前：…」分工，避免长 ID 挤占横向空间）。
+- **列表主标题（UI）**：`App.tsx` 显示资源类型与命名空间，旁边的计数徽标使用筛选后的 `visibleCount`。集群信息由顶栏作用域选择器展示。
 
 ## 代码地图
 
@@ -91,6 +91,8 @@ raw cache    ──►  derive（Status / 健康 / 排序键等）──► filt
 ---
 
 ## Watch 缺口与 list 合并补齐（非轮询主路径）
+
+Pod 和通用资源的 Watch 建立后，服务端通过 `startWatchStream` 立即写入一个空行并调用 `Flush()`，让客户端在没有资源事件时也能收到响应。客户端按行读取时跳过空行。只有后续 JSON 事件参与资源更新和时钟校准。
 
 切页、重连或恢复可见性时可能漏事件。Deployments、StatefulSets、Ingresses、Services、PVC、ConfigMaps 和 Events 使用独立请求控制器。同一加载期间合并补齐请求，Watch 仍即时生效。按 namespace/name 保留在途对象的最后一次变化并在快照到达时重放。旧请求取消后不再写入数据或同步状态。
 

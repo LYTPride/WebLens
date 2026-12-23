@@ -2,32 +2,33 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTheme } from "../theme/ThemeContext";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WlPortal } from "./portal/WlPortal";
+import { Z_INDEX } from "../constants/zLayers";
+import { ShellIcon } from "./ShellIcon";
+import "./shell.css";
 import "@xterm/xterm/css/xterm.css";
 
 interface PodShellProps {
   wsUrl: string;
   podName: string;
   namespace: string;
+  container: string;
+  active: boolean;
   onClose: () => void;
   /** 内嵌模式：不占满屏，无遮罩，适合放在底部面板中 */
   inline?: boolean;
 }
 
-export const PodShell: React.FC<PodShellProps> = ({ wsUrl, podName, namespace, onClose, inline }) => {
+export const PodShell: React.FC<PodShellProps> = ({ wsUrl, podName, namespace, container, active, onClose, inline }) => {
   const { theme } = useTheme();
-  const [connected, setConnected] = useState(false);
+  const [status, setStatus] = useState<"连接中" | "已连接" | "已断开" | "连接异常">("连接中");
+  const target = [namespace, podName, container].filter(Boolean).join(" / ");
   const wsRef = useRef<WebSocket | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const manualCloseRef = useRef(false);
   const [reconnectSeq, setReconnectSeq] = useState(0);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; visible: boolean }>({
-    x: 0,
-    y: 0,
-    visible: false,
-  });
-  const [hoverMenuItem, setHoverMenuItem] = useState<"copy" | "paste" | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
 
   const readShellTermTheme = useCallback((): ITheme => {
     const cs = getComputedStyle(document.documentElement);
@@ -72,8 +73,6 @@ export const PodShell: React.FC<PodShellProps> = ({ wsUrl, podName, namespace, o
     termRef.current = term;
     if (containerRef.current) {
       term.open(containerRef.current);
-      fitAddon.fit();
-      term.focus();
     }
 
     return () => {
@@ -99,93 +98,75 @@ export const PodShell: React.FC<PodShellProps> = ({ wsUrl, podName, namespace, o
     };
   }, [theme, applyShellThemeToTerm]);
 
-  // 当容器尺寸变化（包括拖动底部面板高度、浏览器窗口变化）时，自动让终端充满整个黑色区域
+  // 隐藏标签没有可测量的宽高，保留最后一次有效尺寸和滚动历史。
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
-    const fit = fitAddonRef.current;
-    if (fit) {
-      fit.fit();
+    if (!active || !el) {
+      setContextMenu(null);
+      return;
     }
-    const ro = new ResizeObserver(() => {
-      const f = fitAddonRef.current;
-      if (f) f.fit();
-    });
+    let frame = 0;
+    const scheduleFit = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (el.clientWidth && el.clientHeight) fitAddonRef.current?.fit();
+      });
+    };
+    const ro = new ResizeObserver(scheduleFit);
     ro.observe(el);
+    if (el.clientWidth && el.clientHeight) fitAddonRef.current?.fit();
+    termRef.current?.focus();
     return () => {
+      cancelAnimationFrame(frame);
       ro.disconnect();
     };
-  }, []);
+  }, [active]);
 
-  // 建立 WebSocket 与容器内 /bin/sh 的双向连接（支持手动重连，不清空历史输出）
   useEffect(() => {
-    manualCloseRef.current = false;
-    setConnected(false);
-
+    const term = termRef.current!;
+    setStatus("连接中");
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
     ws.binaryType = "arraybuffer";
-
+    let resizeEnabled = false;
+    const sendSize = () => {
+      if (!resizeEnabled || ws.readyState !== WebSocket.OPEN) return;
+      const size = new DataView(new ArrayBuffer(4));
+      size.setUint16(0, term.cols);
+      size.setUint16(2, term.rows);
+      ws.send(size.buffer);
+    };
+    const subscription = term.onResize(sendSize);
     ws.onopen = () => {
-      setConnected(true);
-      termRef.current?.writeln("\r\n[已重连，新的会话已开始]");
+      setStatus("已连接");
+      if (reconnectSeq) term.writeln("\r\n[已重连，新的会话已开始]");
     };
-    ws.onclose = () => {
-      const manual = manualCloseRef.current;
-      setConnected(false);
-      if (!manual) {
-        termRef.current?.writeln("\r\n[连接已关闭]");
-      }
+    ws.onclose = ({ code }) => {
+      setStatus(code === 1000 ? "已断开" : "连接异常");
+      const message = code === 1008 ? "登录状态或 Shell 权限已失效"
+        : code === 1000 ? "会话已结束" : "连接异常，请检查容器状态或重连";
+      term.writeln("\r\n[" + message + "]");
     };
-    ws.onerror = () => {
-      if (!manualCloseRef.current) {
-        termRef.current?.writeln("\r\n[连接错误]");
-      }
+    ws.onmessage = ({ data }) => {
+      // 服务端输出始终为二进制，交给 xterm 流式解码跨帧 UTF-8。
+      if (data === "resize-v1") {
+        resizeEnabled = true;
+        sendSize();
+      } else if (data instanceof ArrayBuffer) term.write(new Uint8Array(data));
+      else if (typeof data === "string") term.write(data);
     };
-    ws.onmessage = (ev) => {
-      const data = ev.data;
-      let text: string;
-      if (data instanceof ArrayBuffer) {
-        text = new TextDecoder().decode(data);
-      } else if (typeof data === "string") {
-        text = data;
-      } else {
-        return;
-      }
-      termRef.current?.write(text);
-    };
-
     return () => {
-      manualCloseRef.current = true;
-      ws.onmessage = ws.onopen = ws.onclose = ws.onerror = null;
-      try {
-        ws.close();
-      } catch {
-        // ignore
-      }
-      if (wsRef.current === ws) {
-        wsRef.current = null;
-      }
+      subscription.dispose();
+      ws.onmessage = ws.onopen = ws.onclose = null;
+      ws.close();
+      wsRef.current = null;
     };
   }, [wsUrl, reconnectSeq]);
 
-  const reconnectNow = useCallback(() => {
-    // 先在历史输出末尾插入分隔，让新 prompt 出现在下方
-    termRef.current?.writeln("\r\n────────── [手动重连] ──────────");
-    // 立刻打断当前连接
-    const ws = wsRef.current;
-    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
-      manualCloseRef.current = true;
-      try {
-        ws.close();
-      } catch {
-        // ignore
-      }
-      wsRef.current = null;
-    }
-    // 触发重新连接（复用同一个 xterm 实例，不清空输出）
+  const reconnectNow = () => {
+    termRef.current?.focus();
     setReconnectSeq((v) => v + 1);
-  }, []);
+  };
 
   // 将用户在终端中的键盘输入直接转发到 WebSocket，支持 Tab 补全、方向键历史等
   useEffect(() => {
@@ -223,12 +204,13 @@ export const PodShell: React.FC<PodShellProps> = ({ wsUrl, podName, namespace, o
     flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
-    zIndex: 1000,
+    zIndex: Z_INDEX.podShell,
   };
 
   const boxStyle: React.CSSProperties = inline
     ? {
         flex: 1,
+        minWidth: 0,
         minHeight: 0,
         display: "flex",
         flexDirection: "column",
@@ -247,44 +229,21 @@ export const PodShell: React.FC<PodShellProps> = ({ wsUrl, podName, namespace, o
         overflow: "hidden",
       };
 
-  const headerStyle: React.CSSProperties = {
-    padding: "10px 14px",
-    borderBottom: "1px solid var(--wl-border-sidebar)",
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
-    fontSize: 14,
-  };
+  const hideContextMenu = () => setContextMenu(null);
 
-  const terminalStyle: React.CSSProperties = {
-    flex: 1,
-    minHeight: 0,
-    margin: 0,
-    padding: 0,
-    backgroundColor: "var(--wl-terminal-bg)",
-    display: "flex",
-  };
-
-  const handleContextMenu: React.MouseEventHandler<HTMLDivElement> = (e) => {
-    e.preventDefault();
-    const menuWidth = 160;
-    const menuHeight = 80;
-    let x = e.clientX;
-    let y = e.clientY;
-    const vw = window.innerWidth || document.documentElement.clientWidth;
-    const vh = window.innerHeight || document.documentElement.clientHeight;
-    if (x + menuWidth > vw) x = Math.max(0, vw - menuWidth - 4);
-    if (y + menuHeight > vh) y = Math.max(0, vh - menuHeight - 4);
-    setContextMenu({
-      x,
-      y,
-      visible: true,
-    });
-  };
-
-  const hideContextMenu = () => {
-    setContextMenu((prev) => (prev.visible ? { ...prev, visible: false } : prev));
-  };
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        hideContextMenu();
+        termRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [contextMenu]);
 
   const handleCopySelection = async () => {
     const term = termRef.current;
@@ -309,24 +268,29 @@ export const PodShell: React.FC<PodShellProps> = ({ wsUrl, podName, namespace, o
         document.execCommand && document.execCommand("copy");
         document.body.removeChild(textarea);
       }
+    } catch {
+      term.writeln("\r\n[复制失败，请检查剪贴板权限]");
     } finally {
+      term.focus();
       hideContextMenu();
     }
   };
 
   const handlePasteFromClipboard = async () => {
+    const session = wsRef.current;
     try {
       let text = "";
       if (navigator.clipboard && navigator.clipboard.readText) {
         text = await navigator.clipboard.readText();
       }
+      if (session !== wsRef.current || !containerRef.current?.clientWidth || containerRef.current.closest("[inert]")) return;
       if (!text) {
         termRef.current?.writeln("\r\n[粘贴失败：剪贴板为空或浏览器未允许访问，请使用 Ctrl+V 粘贴]");
         hideContextMenu();
         return;
       }
       // 去掉复制时可能带上的换行/空白，避免将独立的换行当作多条命令执行
-      text = text.replace(/\r?\n/g, " ").trim();
+      text = text.replace(/[\r\n]+/g, " ").trim();
       if (!text) {
         hideContextMenu();
         return;
@@ -346,104 +310,51 @@ export const PodShell: React.FC<PodShellProps> = ({ wsUrl, podName, namespace, o
 
   const inner = (
     <div style={boxStyle} onClick={(e) => e.stopPropagation()}>
-      <div style={headerStyle}>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-          <span>
-            Shell: {namespace}/{podName} {connected ? "· 已连接" : "· 连接中…"}
-          </span>
-          <button
-            type="button"
-            onClick={reconnectNow}
-            style={{
-              padding: "4px 8px",
-              borderRadius: 6,
-              border: "1px solid var(--wl-border-strong)",
-              backgroundColor: "var(--wl-bg-control)",
-              color: "var(--wl-text-heading)",
-              cursor: "pointer",
-              fontSize: 12,
-            }}
-            title="立刻断开并重新建立连接（不清空历史输出）"
-          >
-            重连
-          </button>
-        </span>
+      <div className="wl-shell-header">
+        <ShellIcon name="shell" />
+        <strong>Shell</strong>
+        <span className="wl-shell-target" title={target}>{target}</span>
+        <span role="status" className="wl-shell-status" data-state={status}>{status}</span>
+        <button type="button" className="wl-shell-button" onClick={reconnectNow}
+          title="断开并重新建立连接，保留历史输出">
+          <ShellIcon name="refresh" />重连
+        </button>
       </div>
       <div
-        style={terminalStyle}
+        className="wl-shell-screen"
         onClick={() => termRef.current?.focus()}
-        onContextMenu={handleContextMenu}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setContextMenu({ x: e.clientX, y: e.clientY });
+        }}
       >
-        <div
-          ref={containerRef}
-          className="wl-shell-terminal-host"
-          style={{ flex: 1, minHeight: 0, width: "100%", height: "100%" }}
-        />
+        <div ref={containerRef} className="wl-shell-terminal-host" />
       </div>
-      {contextMenu.visible && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 1100,
-          }}
-          onClick={hideContextMenu}
-        >
+      {active && contextMenu && (
+        <WlPortal>
           <div
-            style={{
-              position: "fixed",
-              top: contextMenu.y,
-              left: contextMenu.x,
-              backgroundColor: "var(--wl-menu-surface)",
-              border: "1px solid var(--wl-menu-border)",
-              borderRadius: 6,
-              boxShadow: "var(--wl-shadow-modal)",
-              padding: 4,
-              minWidth: 120,
-              zIndex: 1101,
-            }}
-            onClick={(e) => e.stopPropagation()}
+            style={{ position: "fixed", inset: 0, zIndex: inline ? Z_INDEX.dropdownSurface : Z_INDEX.podShell + 1 }}
+            onClick={hideContextMenu}
+            onContextMenu={(e) => { e.preventDefault(); hideContextMenu(); }}
           >
-            <button
-              type="button"
-              onClick={handleCopySelection}
-              onMouseEnter={() => setHoverMenuItem("copy")}
-              onMouseLeave={() => setHoverMenuItem((v) => (v === "copy" ? null : v))}
+            <div
+              className="wl-row-menu wl-dropdown-surface--menu"
               style={{
-                display: "block",
-                width: "100%",
-                padding: "6px 10px",
-                border: "none",
-                background: hoverMenuItem === "copy" ? "var(--wl-menu-item-hover)" : "transparent",
-                color: "var(--wl-text-menu)",
-                fontSize: 13,
-                textAlign: "left",
-                cursor: "pointer",
+                position: "fixed",
+                left: `min(${contextMenu.x}px, 100vw - 180px)`,
+                top: `min(${contextMenu.y}px, 100vh - 90px)`,
               }}
+              onMouseDown={(e) => e.preventDefault()}
             >
-              复制
-            </button>
-            <button
-              type="button"
-              onClick={handlePasteFromClipboard}
-              onMouseEnter={() => setHoverMenuItem("paste")}
-              onMouseLeave={() => setHoverMenuItem((v) => (v === "paste" ? null : v))}
-              style={{
-                display: "block",
-                width: "100%",
-                padding: "6px 10px",
-                border: "none",
-                background: hoverMenuItem === "paste" ? "var(--wl-menu-item-hover)" : "transparent",
-                color: "var(--wl-text-menu)",
-                fontSize: 13,
-                textAlign: "left",
-                cursor: "pointer",
-              }}
-            >
-              粘贴
-            </button>
+              <button className="wl-menu-item" type="button" disabled={!termRef.current?.hasSelection()} onClick={handleCopySelection}>
+                <ShellIcon name="copy" />复制
+              </button>
+              <button className="wl-menu-item" type="button" disabled={status !== "已连接"} onClick={handlePasteFromClipboard}>
+                <ShellIcon name="paste" />粘贴
+              </button>
+            </div>
           </div>
-        </div>
+        </WlPortal>
       )}
     </div>
   );

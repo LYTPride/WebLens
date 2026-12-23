@@ -10,6 +10,7 @@ import {
 } from "../utils/resourceListSort";
 import { deriveIngressListSummary } from "../utils/ingressTable";
 import { type IngressPodFilter } from "../utils/ingressTroubleshoot";
+import { ResourceRowMenuItem } from "./ResourceRowMenu";
 import { DropdownMenuPortal } from "./DropdownMenuPortal";
 import { ResourceJumpChip } from "./ResourceJumpChip";
 import { ResourceNameWithCopy } from "./ResourceNameWithCopy";
@@ -59,7 +60,6 @@ interface Props {
   ingressMenuTriggerRef: React.RefObject<HTMLButtonElement>;
   effectiveClusterId: string | null;
   setIngressMenuOpenKey: React.Dispatch<React.SetStateAction<string | null>>;
-  menuItemStyleForDropdown: React.CSSProperties;
   openEditIngressTab: (ing: IngressRow) => void;
   canResourceWrite: boolean;
   openAuditedActionConfirm: (request: AuditedActionConfirmRequest) => void;
@@ -79,7 +79,7 @@ export function IngressesListTable({
   ingressTableTotalWidth, ingressColumnWidths, ingressesListSort, setIngressesListSort,
   beginResizeIngress, ingressLoading, ingressItems, sortedIngresses, expandedIngressKeys,
   ingressMenuOpenKey, ingressRowBusyKey, ingressTroubleshootByKey, setExpandedIngressKeys, openDescribeForIngress, copyName,
-  ingressMenuTriggerRef, effectiveClusterId, setIngressMenuOpenKey, menuItemStyleForDropdown,
+  ingressMenuTriggerRef, effectiveClusterId, setIngressMenuOpenKey,
   openEditIngressTab, canResourceWrite, openAuditedActionConfirm, setIngressRowBusyKey,
   usageScopeFields, setIngressItems, setToastMessage, setError, ingressRuleColumnWidths,
   beginResizeIngressRule, ingressRuleExpandTotalWidth, jumpIngressToServices, jumpIngressToPods,
@@ -324,6 +324,7 @@ export function IngressesListTable({
                         ref={isMenuOpen ? ingressMenuTriggerRef : undefined}
                         type="button"
                         className="wl-table-menu-trigger"
+                        aria-expanded={isMenuOpen}
                         disabled={rowBusy || !effectiveClusterId}
                         onClick={() => setIngressMenuOpenKey((k) => (k === menuKey ? null : menuKey))}
                         style={{
@@ -347,24 +348,19 @@ export function IngressesListTable({
                         onClose={() => setIngressMenuOpenKey(null)}
                         triggerRef={ingressMenuTriggerRef}
                         align="right"
-                        surfaceStyle={{ padding: "4px 0", minWidth: 160 }}
+                        surfaceClassName="wl-row-menu"
                       >
-                        <button
-                          type="button"
-                          className="wl-menu-item"
-                          style={menuItemStyleForDropdown}
+                        <ResourceRowMenuItem
+                          icon="edit"
                           disabled={rowBusy}
                           onClick={() => actions.current.openEditIngressTab(ing)}
                         >
-                          <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
-                        </button>
-                        <button
-                          type="button"
-                          className="wl-menu-item wl-menu-item-danger"
-                          style={{
-                            ...menuItemStyleForDropdown,
-                            display: canResourceWrite ? undefined : "none",
-                          }}
+                          {canResourceWrite ? "Edit" : "View YAML"}
+                        </ResourceRowMenuItem>
+                        <ResourceRowMenuItem
+                          icon="delete"
+                          danger
+                          hidden={!canResourceWrite}
                           disabled={rowBusy || !effectiveClusterId}
                           onClick={() => {
                             setIngressMenuOpenKey(null);
@@ -408,8 +404,8 @@ export function IngressesListTable({
                             });
                           }}
                         >
-                          <span style={{ marginRight: 8 }}>🗑</span> Delete
-                        </button>
+                          Delete
+                        </ResourceRowMenuItem>
                       </DropdownMenuPortal>
                       )}
                     </div>

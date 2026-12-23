@@ -313,14 +313,7 @@ func setPodDescribeCache(key string, data PodDescribeResponse) {
 func watchPodsStream(c *gin.Context, id, ns string, w watch.Interface) {
 	defer w.Stop()
 
-	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-	c.Writer.Header().Set("Cache-Control", "no-cache")
-	c.Writer.Header().Set("X-Accel-Buffering", "no")
-	c.Writer.WriteHeader(http.StatusOK)
-
-	flusher, ok := c.Writer.(http.Flusher)
-	if !ok {
-		log.Printf("watch pods cluster=%s namespace=%s: response writer does not support flush", id, ns)
+	if err := startWatchStream(c.Writer); err != nil {
 		return
 	}
 
@@ -366,7 +359,7 @@ func watchPodsStream(c *gin.Context, id, ns string, w watch.Interface) {
 				log.Printf("watch pods encode error cluster=%s namespace=%s: %v", id, ns, err)
 				return
 			}
-			flusher.Flush()
+			c.Writer.Flush()
 		}
 	}
 }

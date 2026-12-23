@@ -10,6 +10,7 @@ import {
   type ResourceListSortState,
   type DeploymentSortKey,
 } from "../utils/resourceListSort";
+import { ResourceRowMenuItem } from "./ResourceRowMenu";
 import { DropdownMenuPortal } from "./DropdownMenuPortal";
 import { type AuditedActionConfirmRequest } from "./AuditReasonDialog";
 import { trackUsage } from "../utils/usageAnalytics";
@@ -118,7 +119,6 @@ interface Props {
   deploymentMenuTriggerRef: React.RefObject<HTMLButtonElement>;
   effectiveClusterId: string | null;
   setDeploymentMenuOpenKey: React.Dispatch<React.SetStateAction<string | null>>;
-  menuItemStyleForDropdown: React.CSSProperties;
   setConfirmZero: React.Dispatch<React.SetStateAction<boolean>>;
   setDeployScaleInput: React.Dispatch<React.SetStateAction<string>>;
   setDeployScaleModal: React.Dispatch<React.SetStateAction<{ clusterId: string; namespace: string; name: string; current: number; resource: "deployment" | "statefulset"; auditReason: string; } | null>>;
@@ -139,7 +139,7 @@ export function DeploymentsListTable({
   beginResizeDeploy, deploymentLoading, deploymentItems, deploymentMenuOpenKey,
   deploymentRowBusyKey, selectedDeploymentKeys,
   openDescribeForDeployment, copyName, deploymentMenuTriggerRef, effectiveClusterId,
-  setDeploymentMenuOpenKey, menuItemStyleForDropdown, setConfirmZero, setDeployScaleInput,
+  setDeploymentMenuOpenKey, setConfirmZero, setDeployScaleInput,
   setDeployScaleModal, openAuditedActionConfirm, setDeploymentRowBusyKey, trackOperation,
   usageScopeFields, isCurrentScope, setDeploymentItems, setToastMessage, setError,
   openEditDeploymentTab,
@@ -328,6 +328,7 @@ export function DeploymentsListTable({
                       ref={isMenuOpen ? deploymentMenuTriggerRef : undefined}
                       type="button"
                       className="wl-table-menu-trigger"
+                      aria-expanded={isMenuOpen}
                       disabled={rowBusy || !effectiveClusterId}
                       onClick={() =>
                         setDeploymentMenuOpenKey((k) => (k === menuKey ? null : menuKey))
@@ -353,15 +354,11 @@ export function DeploymentsListTable({
                       onClose={() => setDeploymentMenuOpenKey(null)}
                       triggerRef={deploymentMenuTriggerRef}
                       align="right"
-                      surfaceStyle={{ padding: "4px 0", minWidth: 160 }}
+                      surfaceClassName="wl-row-menu"
                     >
-                      <button
-                        type="button"
-                        className="wl-menu-item"
-                        style={{
-                          ...menuItemStyleForDropdown,
-                          display: canResourceWrite ? undefined : "none",
-                        }}
+                      <ResourceRowMenuItem
+                        icon="scale"
+                        hidden={!canResourceWrite}
                         disabled={rowBusy}
                         onClick={() => {
                           setDeploymentMenuOpenKey(null);
@@ -378,15 +375,11 @@ export function DeploymentsListTable({
                           });
                         }}
                       >
-                        <span style={{ marginRight: 8 }}>⇅</span> Scale
-                      </button>
-                      <button
-                        type="button"
-                        className="wl-menu-item"
-                        style={{
-                          ...menuItemStyleForDropdown,
-                          display: canResourceWrite ? undefined : "none",
-                        }}
+                        Scale
+                      </ResourceRowMenuItem>
+                      <ResourceRowMenuItem
+                        icon="restart"
+                        hidden={!canResourceWrite}
                         disabled={rowBusy || !effectiveClusterId}
                         onClick={() => {
                           setDeploymentMenuOpenKey(null);
@@ -423,24 +416,19 @@ export function DeploymentsListTable({
                           });
                         }}
                       >
-                        <span style={{ marginRight: 8 }}>↻</span> Restart
-                      </button>
-                      <button
-                        type="button"
-                        className="wl-menu-item"
-                        style={menuItemStyleForDropdown}
+                        Restart
+                      </ResourceRowMenuItem>
+                      <ResourceRowMenuItem
+                        icon="edit"
                         disabled={rowBusy}
                         onClick={() => actions.current.openEditDeploymentTab(d)}
                       >
-                        <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
-                      </button>
-                      <button
-                        type="button"
-                        className="wl-menu-item wl-menu-item-danger"
-                        style={{
-                          ...menuItemStyleForDropdown,
-                          display: canResourceWrite ? undefined : "none",
-                        }}
+                        {canResourceWrite ? "Edit" : "View YAML"}
+                      </ResourceRowMenuItem>
+                      <ResourceRowMenuItem
+                        icon="delete"
+                        danger
+                        hidden={!canResourceWrite}
                         disabled={rowBusy || !effectiveClusterId}
                         onClick={() => {
                           setDeploymentMenuOpenKey(null);
@@ -484,8 +472,8 @@ export function DeploymentsListTable({
                           });
                         }}
                       >
-                        <span style={{ marginRight: 8 }}>🗑</span> Delete
-                      </button>
+                        Delete
+                      </ResourceRowMenuItem>
                     </DropdownMenuPortal>
                     )}
                   </div>

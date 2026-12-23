@@ -365,7 +365,7 @@ export function ConfigMapsListTable({
                   onOpenChange={(open) => setMenuOpenKey(open ? rowKey : null)}
                 >
                   <ResourceRowMenuItem
-                    icon="✎"
+                    icon="edit"
                     disabled={rowBusy}
                     onClick={() => {
                       setMenuOpenKey(null);
@@ -376,7 +376,7 @@ export function ConfigMapsListTable({
                   </ResourceRowMenuItem>
                   {canWrite && (
                     <ResourceRowMenuItem
-                      icon="⚙"
+                      icon="settings"
                       disabled={rowBusy}
                       onClick={() => {
                         setMenuOpenKey(null);
@@ -387,7 +387,7 @@ export function ConfigMapsListTable({
                     </ResourceRowMenuItem>
                   )}
                   <ResourceRowMenuItem
-                    icon="⇩"
+                    icon="download"
                     disabled={rowBusy}
                     onClick={() => {
                       setMenuOpenKey(null);
@@ -398,7 +398,7 @@ export function ConfigMapsListTable({
                   </ResourceRowMenuItem>
                   {canWrite && (
                     <ResourceRowMenuItem
-                      icon="🗑"
+                      icon="delete"
                       danger
                       disabled={rowBusy || !effectiveClusterId}
                       onClick={() => {

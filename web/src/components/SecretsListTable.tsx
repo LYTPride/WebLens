@@ -157,20 +157,20 @@ export function SecretsListTable({
                   open={menuOpen}
                   onOpenChange={(open) => setMenuUid(open ? uid : null)}
                 >
-                  <ResourceRowMenuItem icon="✎" onClick={() => { setMenuUid(null); actions.current.onPreview(secret); }}>
+                  <ResourceRowMenuItem icon="edit" onClick={() => { setMenuUid(null); actions.current.onPreview(secret); }}>
                     查看脱敏 YAML
                   </ResourceRowMenuItem>
                   {canWrite && (
                     <>
                       <ResourceRowMenuItem
-                        icon="⚙"
+                        icon="settings"
                         disabled={secret.immutable || secret.keyCount === 0}
                         title={secret.immutable ? "此 Secret 不可变" : undefined}
                         onClick={() => { setMenuUid(null); actions.current.onRotate(secret); }}
                       >
                         更新键值
                       </ResourceRowMenuItem>
-                      <ResourceRowMenuItem icon="🗑" danger onClick={() => { setMenuUid(null); actions.current.onDelete(secret); }}>
+                      <ResourceRowMenuItem icon="delete" danger onClick={() => { setMenuUid(null); actions.current.onDelete(secret); }}>
                         删除
                       </ResourceRowMenuItem>
                     </>
