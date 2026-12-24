@@ -21,7 +21,7 @@ echo "=== CloudScope 部署包构建 ==="
 
 # 0. 前置检查
 if ! command -v go &>/dev/null; then
-  echo "Error: go not found. Please install Go (>=1.22)." >&2
+  echo "Error: go not found. Please install Go 1.26 or later (recommended toolchain: Go 1.26.12)." >&2
   exit 1
 fi
 if ! command -v npm &>/dev/null; then
