@@ -2,62 +2,35 @@
 
 WebLens 是一个面向 Kubernetes 运维场景的 Web 控制台。它通过浏览器提供多集群资源查看、Pod 排障与基础运维能力，后端作为 Kubernetes API Proxy 统一处理请求。
 
-> 说明：本 README **只概括重大核心特色**；字段级交互、样式与迭代细节默认写在 `doc/`，不在此逐条展开。
+首次使用请从[快速开始](#快速开始)选择安装方式。已有账号可直接查看[排障指南](doc/guide/resource-lists.md#快速上手)。
 
 ## 核心功能
 
-- **登录与权限**：首次部署通过 `scripts/init.sh` 初始化唯一受保护的根管理员 `admin`；根管理员可创建平台管理员或普通用户，创建/重置使用一次性随机临时密码；本机可通过 `scripts/reset-admin-password.sh` 恢复遗失的 root 密码。用户、平台配置和授权保存到 SQLite（默认 `data/weblens.db`）；支持 `viewer/operator` 作用域角色、后端能力拦截及操作审计，最终权限仍与 Kubernetes RBAC 取交集，说明见 `doc/guide/authentication.md`
-- **界面主题**：支持 **浅色 / 深色** 切换（顶栏右上角太阳/月亮 icon），样式由 CSS 变量统一驱动；平台配置入口为同组 **齿轮 icon**，下拉菜单与设置项行为不变
-- **多集群**：打开顶栏作用域菜单自动刷新集群列表，搜索后点击目标行的「应用」切换集群与命名空间
-- **Pods / Deployments / StatefulSets**：列表采用 **HTTP List（快照）+ Watch（增量）** 同一套模式；Deployments / StatefulSets 支持 Describe、扩缩容、重启、删除等（以当前版本为准）；Pods Describe 侧栏
-- **列表能力**（Pods、Deployments 等）：主标题为 **类型 · 命名空间 / 条数**（集群与作用域详情见上方「集群与命名空间」小字，避免重复占宽）；Name 筛选、表头拖拽调宽、**按列排序**（Watch 更新后仍按当前排序重排；开启排序时若某行排序位置因数据变化而改变，可有轻量行内提示）；**Age 列** 以服务端下发的 **`serverTimeMs`** 为时间基准（配合前端单调推进），减轻本机时间与集群不一致带来的误判；偏差超阈值时有轻量提示；**Ingress / StatefulSet / Service 行内展开子表** 同样支持表头调宽与格内换行，下拉菜单统一 **body Portal** 定位（见 `doc/dev/portal-dropdown-and-secondary-tables.md`）
-- **YAML 编辑**（Pods、Deployments、StatefulSets、Ingresses、Services、PVCs、ConfigMaps 等）：Monaco（高亮、minimap、折叠、sticky 上下文、搜索与保存），按资源类型走对应 API
-- **ConfigMaps**：配置资源一等页面，支持 List + Watch、Name 打开结构化 Describe、引用 Pod 影响范围、风险标签、YAML 编辑、配置 key 编辑、导出与删除；说明见 `doc/guide/configmaps.md`
-- **Secrets**：按作用域实时更新，支持 Describe、Pod 联动和脱敏 YAML 预览。读写用户可轮换指定键或删除 Secret。详见 [Secrets 使用手册](doc/guide/secrets.md)
-- **其他资源**：Workloads / Config / Network / Cluster 等浏览
-- **Nodes（集群级）**：列表与 Watch 与命名空间无关；若当前 kubeconfig / ServiceAccount **无 list/watch nodes** 权限，页面以统一 **「暂无访问权限 / 受限态」** 展示（非整页报错），并支持按集群缓存拒绝结果；管理员放权后可通过 **「刷新列表」** 重新探测。**当前 v1 侧栏默认不展示 Nodes 入口**（便于无集群级权限的团队使用），相关逻辑与路由仍保留，恢复入口见 `doc/dev/theme-ui.md` 与 `doc/dev/changelog.md`，用户说明见 `doc/guide/resource-lists.md`
-- **PersistentVolumeClaims（PVC）**：命名空间内列表 **List + Watch**、结构化 **Describe**、**YAML 编辑** 与删除（以当前 RBAC 为准）；列表能力（筛选、排序、Age、`serverTimeMs`）与其他资源列表一致，说明见 `doc/guide/resource-lists.md`
-- **Events（事件）**：命名空间内 **List + Watch**；未选列排序时 **异常优先默认顺序**，可选表头多列排序；**Describe** 与 Involved Object **跳转**至侧栏已开放资源（v1 隐藏类型不跳转；会话恢复回落见 `doc/guide/events.md`）；存在 Warning 时可有列表区提示
-- **Ingress / Services**：列表与行展开、结构化 **Describe**（规则诊断、Endpoints、关联 Pods / 引用 Ingress）；**跨资源联动**（跳转并过滤 Services / Pods / Ingress）与 **资源名称展示** 统一为「可换行正文 + 复制 + 独立轻量联动按钮」，见 `doc/guide/ingress-services.md`
-- **Pod 健康标签**（健康 / 关注 / 警告 / 严重）与范围级风险提示
-- **Pod Logs**：流式、历史上翻、下载
-- **Pod Shell**：WebSocket exec，支持重连；终端 **背景与前景色随主题切换同步更新**，避免切换浅色/深色后仍残留旧主题底色
-- **Shell 旁文件管理**：目录浏览与上传/下载/删除等；传输任务汇总；删除/重命名/新建目录使用与资源列表一致的 **应用内确认与输入弹窗**（非浏览器原生 `confirm`/`prompt`）
-- **底部工作区标签条**：横向滚动 **仅作用于标签区域**；`html`/`body`/`#root` **禁止视口级横向溢出**，避免与标签条 scrollbar 叠成双条、误拖整页；标签滚动区 **底部预留空间 + 略矮横条样式**，减轻悬停/拖动滚动条时遮挡标签标题
+- **定位异常**。在顶栏搜索作用域别名、集群或命名空间，点击「应用」。从 [Events](doc/guide/events.md) 的 Warning 跳到关联资源，打开 Describe 核对事件、状态和依赖。使用列表上方的返回按钮可恢复之前的筛选、排序和滚动位置。
+- **观察实时变化**。列表先加载快照，再通过 Watch 接收增量。标题显示资源类型和命名空间，旁边的数字是筛选后的数量。长列表使用虚拟滚动，请用列表搜索框查找屏幕外的资源。刷新保留排序和筛选。详见[资源列表](doc/guide/resource-lists.md)。
+- **排查工作负载**。在 [Pods](doc/guide/pods.md) 查看容器状态、日志和历史输出，通过 [Shell](doc/guide/shell.md) 进入目标容器，或在[文件管理](doc/guide/file-manager.md)中传输文件。底部工作区支持多个标签，切换作用域后已有标签仍指向原目标。
+- **管理资源**。Deployment 和 StatefulSet 支持扩缩容、重启与删除。Pod 日志支持实时查看、向上翻阅历史和下载。Nodes、DaemonSets、Jobs 和 CronJobs 默认在侧栏隐藏。
+- **核对依赖**。从 Pending Pod 追踪 PVC，或沿 [Ingress、Service 和 Pod](doc/guide/ingress-services.md) 检查流量路径。查看 [ConfigMap](doc/guide/configmaps.md) 的引用范围和 [Secret](doc/guide/secrets.md) 的脱敏预览。
+- **跟踪变更**。编辑 YAML 或 ConfigMap 文本键时可在保存前核对差异。Pod 和 [Deployment](doc/guide/deployments.md) 页的「最近操作」可跟踪处理进度。详见[跨资源排障与同步状态](doc/guide/resource-lists.md#跨资源排障与同步状态)。
+- **管理访问**。根管理员 `admin` 可创建平台管理员和普通用户。普通用户按作用域获得观察或运维权限，实际操作还受 Kubernetes RBAC 限制。详见[登录、授权与审计](doc/guide/authentication.md)。
+- **调整显示**。顶栏可切换深浅主题和[减少或增强动态效果](doc/guide/resource-lists.md#排序位置变化提示)，控制列表排序、文件排序、工作区和 Describe 面板的动效。
 
 ## 快速开始
 
-从源码构建时，后端要求 Go 1.26 或更高版本，`server/go.mod` 指定的工具链为 Go 1.26.12。离线构建或禁用工具链自动下载时，请提前准备 Go 1.26.12 或更新的兼容版本。前端开发和测试建议使用 Node.js 24 与 npm。使用已构建的发布包无需安装这些工具。
+已有发布包可直接跳到[安装发布包](#安装发布包)。从源码开发或打包需要 Go 1.26 及以上，`server/go.mod` 指定 Go 1.26.12，离线环境请预装兼容工具链。前端建议使用 Node.js 24 和 npm。以下命令使用 Bash。
 
-### 1) 后端启动
+### 源码开发
 
-首次部署或从旧版本升级后，先初始化管理员和 SQLite 配置库：
+在仓库根目录打开两个终端。终端一构建本机后端，首次使用时初始化管理员，然后在根目录启动服务。
 
 ```bash
+mkdir -p server/bin
+(cd server && go build -o bin/weblens-server ./cmd/weblens)
 ./scripts/init.sh
+./server/bin/weblens-server
 ```
 
-初始化成功后再启动服务。发布包升级时不要覆盖 `data/` 目录；默认数据库路径为 `data/weblens.db`，可通过 `WEBLENS_DB_PATH` 指定。
-
-如果根管理员 `admin` 的密码遗失，请在 WebLens 主机的交互式终端执行：
-
-```bash
-./scripts/reset-admin-password.sh
-```
-
-首次使用请通过环境变量 **`WEBLENS_KUBECONFIG_DIR`**（**绝对路径**）指向 kubeconfig 目录，或在 Web 控制台「平台配置 · kubeconfig 存放目录」中填写保存。未配置时集群列表为空，直至目录配置成功。
-
-后端会扫描该目录中的 kubeconfig 文件：支持 **无后缀**、**`.config`**、**`.yaml`**、**`.yml`** 文件名；隐藏文件、临时/备份文件与目录会被跳过，候选文件仍需通过 kubeconfig 内容解析。
-
-可选：**`WEBLENS_ANALYTICS_LOG`** 指定 v1 **使用行为埋点** NDJSON 日志路径（默认 `logs/analytics.log`，与主日志分离）；前端 `POST /api/analytics/events`，失败不影响操作。说明见 `doc/dev/analytics.md`。
-
-```bash
-cd server
-go mod download
-go run ./cmd/weblens
-```
-
-### 2) 前端开发（可选）
+终端二启动 Vite。
 
 ```bash
 cd web
@@ -65,12 +38,45 @@ npm ci
 npm run dev
 ```
 
-前端依赖安装后会执行 `postinstall` 脚本，对 Monaco 做与换行相关的兼容性处理；编辑页需 **本地 Monaco 包**（见 `web/src/monaco/monacoInit.ts`），勿依赖外网 CDN。若编辑页长期 **Loading...**，请重新执行 `npm ci` 和 `npm run build`。
+打开 http://localhost:5173/ 。Vite 默认将 `/api` 和 `/healthz` 代理到 `http://localhost:8080`。后端使用相对路径读取 `data/weblens.db` 和 `web/dist`，请保持初始化与启动的工作目录一致。在 `server/` 内直接执行 `go run` 可能打开另一份数据库。
 
-### 3) 浏览器访问
+`npm ci` 会运行 Monaco 兼容补丁。编辑器和 Worker 使用本地资源，若持续显示 Loading，请检查依赖安装日志和静态资源请求。
 
-- 健康检查：`http://<host>:8080/healthz`
-- 控制台首页：`http://<host>:8080/`
+### 从源码生成发布包
+
+在仓库根目录执行以下命令，示例版本号可替换。省略版本号时默认使用构建当天的日期。
+
+```bash
+./scripts/build-release.sh v1.3.0
+```
+
+脚本生成 Linux amd64 后端、构建前端并输出 `release/weblens-v1.3.0.tar.gz`。它会替换 `server/bin/weblens-server` 和 `web/dist`。在其他平台继续本地开发前，请重新构建本机后端。
+
+若末尾预览文件清单时退出码为 `141`，请检查构建日志。脚本启用 `pipefail`，`tar -tzf ... | head -20` 中的 `head` 提前退出可能使 `tar` 收到 SIGPIPE。先运行 `tar -tzf release/weblens-v1.3.0.tar.gz >/dev/null` 检查压缩包能否完整读取，再在独立目录验证启动和首页。自动化流程应保留失败信号，不能仅凭压缩包存在就判定发布成功。
+
+### 安装发布包
+
+将压缩包复制到 Linux amd64 主机上的空目录。运行发布包无需安装 Go 或 Node.js。首次安装执行以下命令，按提示设置 `admin` 密码。
+
+```bash
+tar -xzf weblens-v1.3.0.tar.gz
+cd weblens
+./scripts/init.sh
+./scripts/weblens-start.sh
+```
+
+默认访问 `http://<host>:8080/`，健康检查 `/healthz` 应返回 `ok`。启动日志位于 `logs/weblens.log`，停止服务使用 `./scripts/weblens-stop.sh`。升级已有实例时请先阅读[数据库备份与回滚手册](doc/dev/upgrade-rollback.md)，避免覆盖 `data/` 或初始化空库。
+
+### 配置与首次登录
+
+- 在根目录设置 `config/weblens.env`，或在启动前导出环境变量。默认监听 `0.0.0.0:8080`，可用 `WEBLENS_HTTP_ADDR` 修改。`WEBLENS_DB_PATH` 可指定数据库绝对路径。遗失根管理员密码时，在部署主机的交互终端执行 `./scripts/reset-admin-password.sh`。
+- 使用 `WEBLENS_KUBECONFIG_DIR` 指定 kubeconfig 目录的绝对路径，或登录后在「平台配置」中设置。未配置时集群列表为空。支持无后缀、`.config`、`.yaml`、`.yml` 文件，扫描时跳过隐藏文件、临时文件、备份和目录。
+- 配置并授权作用域后，在快速上手页点击「选择作用域」，找到目标并点击「应用」。管理员可从「平台配置 → 关于系统」核对版本、构建时间和提交信息。
+- 可选的 `WEBLENS_ANALYTICS_LOG` 用于指定[使用行为日志](doc/dev/analytics.md)路径，默认为 `logs/analytics.log`。
+
+### 浏览器兼容性
+
+建议使用近期版本的 Chrome 或 Firefox。项目曾在 Linux Firefox 96.0.2 上使用生产构建和模拟接口做兼容性验证。Windows 10 上使用 Firefox 96 时，请重点检查「关于系统」能否正常打开和关闭、下拉选项是否对齐，以及最小化工作区后能否滚动到最后一行。具体环境与检查项见[兼容性记录](doc/dev/theme-ui.md#firefox-96-兼容性检查)。
 
 ## 文档导航
 

@@ -15,11 +15,11 @@ raw state → 派生（Status / 健康 / 排序键等）→ 筛选 / 排序 / �
 ## 与用户体验的对应关系
 
 - **切页**（如 Pods ⇄ Deployments）：在已应用同一作用域下优先复用内存列表，避免重复全量 list；各资源类型的 watch 按视图挂载策略保持或并行运行（见 `App.tsx` 中 `needsPodsData` 等注释）。
-- **刷新列表**：递增对应 `*ListNonce`，强制重新 list **当前资源类型**；不替代 watch，watch 在 effect 中继续订阅。
+- **刷新列表**：保留排序和筛选，清空批量勾选，重新请求当前列表快照。Ingress 页还会刷新 Pod 列表和诊断用的 Service 数据。Watch 继续负责后续增量。
 - **Pod 健康标签**：列表与 **Pods Watch** 均由后端输出 `PodWithHealth`，避免仅用 apiserver 裸 Pod 覆盖后丢失 `healthLabel`。
 - **Age 与时间基准**：列表与 watch 响应携带 **`serverTimeMs`**；前端用 `serverClock.ts` 做锚点 + `performance.now()` 推进逻辑「当前集群时间」，Age 与按 Age 排序与之对齐；本机与集群时间差过大时列表区有轻量提示。详见 [`RESOURCE_LIST_ARCHITECTURE.md`](../../web/src/resourceList/RESOURCE_LIST_ARCHITECTURE.md) 中「服务端时间基准」一节。
 - **Watch 缺口**：常规命名空间列表由 `useResourceList` 负责恢复订阅和重放在途增量。Pods、Nodes 与 Secrets 各自保留专用策略。
-- **访问拒绝（401/403 / forbidden 等）**：对 **Nodes** 等资源，list/watch 若判定为 RBAC 类拒绝，进入 **受限态 UI**，并按 `clusterId + resourceKey` 缓存 **`denied`**，同集群重复进入可减少无效请求；`watchResourceList` 可通过 **`shouldReconnect: false`** 避免 403 循环重连。用户说明见 [资源列表手册 · Nodes 与访问权限](../guide/resource-lists.md)。
+- **访问拒绝（401/403 / forbidden 等）**：对 **Nodes** 等资源，list/watch 若判定为 RBAC 类拒绝，进入 **受限态 UI**，并按 `clusterId + resourceKey` 缓存 **`denied`**，同集群重复进入可减少无效请求；`watchResourceList` 的 `shouldReconnect(err, httpStatus)` 是回调函数。对访问拒绝返回 `false` 可停止自动重连。用户说明见 [资源列表手册 · Nodes 与访问权限](../guide/resource-lists.md)。
 
 ## 作用域切换与工作区隔离
 
@@ -42,11 +42,11 @@ raw state → 派生（Status / 健康 / 排序键等）→ 筛选 / 排序 / �
 |------|------|
 | Watch 归约（共享） | `web/src/resourceList/watchEventReducer.ts` |
 | 列表与 watch 编排 | `web/src/resourceList/useResourceList.ts`、`web/src/hooks/useSecretsList.ts`、`web/src/pages/App.tsx` |
-| Watch 客户端与重连 | `web/src/api.ts`（`watchPods` / `watchResourceList`；可选 `shouldReconnect` 抑制 401/403 重连） |
+| Watch 客户端与重连 | `web/src/api.ts`（`watchPods` 和 `watchResourceList`，后者支持 `shouldReconnect` 回调） |
 | 资源无权限受限态（通用 UI） | `web/src/components/ResourceAccessDeniedState.tsx` |
 | RBAC 拒绝判定与摘要 | `web/src/utils/k8sAccessErrors.ts` |
 | 按集群 + 资源键的 granted/denied 缓存 | `web/src/utils/resourceAccessCache.ts` |
-| List/Watch 中的 `serverTimeMs` | 后端 `server/internal/httpapi/resources.go`；前端 `fetchPods` / `fetchResourceList` |
+| List/Watch 中的 `serverTimeMs` | 后端按资源生成 List 快照，`pods.go` 与 `watch.go` 写入 Watch 时间戳，详见[代码地图](../../web/src/resourceList/RESOURCE_LIST_ARCHITECTURE.md#代码地图) |
 | 逻辑服务端 now、时钟偏差阈值 | `web/src/utils/serverClock.ts` |
 | Age 格式化与排序用秒数 | `web/src/utils/k8sCreationTimestamp.ts`、`resourceListSort.ts` |
 | Watch 缺口 list 合并 | `web/src/resourceList/mergeListSnapshot.ts` |

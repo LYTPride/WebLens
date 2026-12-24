@@ -22,7 +22,7 @@ raw cache    ──►  derive（Status / 健康 / 排序键等）──► filt
 |------|------|
 | HTTP list（Pods） | `web/src/api.ts` → `fetchPods` |
 | HTTP list（通用） | `web/src/api.ts` → `fetchResourceList` |
-| List 响应中的 `serverTimeMs` | 同上 + 后端 `server/internal/httpapi/resources.go` 各资源 `GET` |
+| List 响应中的 `serverTimeMs` | `server/internal/httpapi/` 下的 `pods.go`、`deployments.go`、`stateful_sets.go`、`network.go`、`events.go` 等资源处理器 |
 | Watch 客户端与重连 | `web/src/api.ts` → `watchPods`, `watchResourceList`（事件含 `serverTimeMs`） |
 | Watch 事件归约（共享） | `web/src/resourceList/watchEventReducer.ts`（Events 等同名资源用 `applyK8sNamespacedWatchEvent`） |
 | Watch 缺口：list 快照合并 | `web/src/resourceList/mergeListSnapshot.ts` |
@@ -32,12 +32,13 @@ raw cache    ──►  derive（Status / 健康 / 排序键等）──► filt
 | 作用域、刷新、订阅与补齐 | `web/src/resourceList/useResourceList.ts`，特殊资源由 App 和 useSecretsList 管理 |
 | Pod Status 派生 | `web/src/utils/podTableStatus.ts` |
 | 排序比较 | `web/src/utils/resourceListSort.ts`（含 **Events**：`compareEventsDefaultTriage` / `compareEventsForSort`） |
+| 通用 Watch 事件与时间戳 | `server/internal/httpapi/watch.go` → `watchAndStream` |
 | Pod watch 带健康字段 | `server/internal/httpapi/pods.go` → `watchPodsStream` + `PodWithHealth` |
-| HTTP list 极短软缓存（非 watch） | `server/internal/httpapi/resources.go` → `listCache` / `listTTL`（约 1s，仅合并并发 list） |
+| HTTP list 极短软缓存（非 watch） | `server/internal/httpapi/resources.go` → `listCache` / `listTTL`（约 1s 内可复用相同缓存键的结果） |
 
-## 后续新资源（Services、DaemonSets、Jobs…）接入清单
+## 新资源接入清单
 
-1. **后端**：为该资源提供 `GET .../items` 与 `.../watch`；watch 使用与现有一致的 JSON 行协议；**勿**对 watch 响应做 list 同款 TTL 缓存。
+1. **后端**：为该资源提供 `GET /api/clusters/:id/<resource>` 与 `GET /api/clusters/:id/<resource>/watch`；watch 使用与现有一致的 JSON 行协议；**勿**对 watch 响应做 list 同款 TTL 缓存。
 2. **前端 API**：在 `resourcePath` / `ResourceKind` 中注册；必要时增加类型。
 3. **状态**：为资源单独 `useState<YourItem[]>([])`，key 语义为 `cluster + namespace + resourceType`（与现有 `deploymentItems` / `statefulsetItems` 一致）。
 4. 常规命名空间列表接入 `useResourceList`，传入资源类型、刷新 nonce、手动刷新标志和对应状态更新函数。

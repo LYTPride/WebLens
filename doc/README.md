@@ -2,13 +2,13 @@
 
 欢迎使用 WebLens 文档中心。本文档用于快速定位用户手册、开发文档与规划信息。
 
-根目录 `README.md` 与本页 **只概括重大核心能力**；具体交互与变更默认落在 `guide/`、`dev/` 与 `changelog.md`。
+[源码开发与部署](../README.md#快速开始) · [浏览器兼容性](../README.md#浏览器兼容性) · [开发变更记录](./dev/changelog.md)
 
 ## 如何阅读
 
-- 如果你是使用者（运维/测试）：先看 `guide/`
-- 如果你是开发者：先看 `dev/`
-- 如果你想了解后续方向：看 `roadmap.md`
+- 首次使用可从[选择作用域与定位异常](guide/resource-lists.md#快速上手)开始。
+- 开发前先看[架构设计](dev/architecture.md)和[资源列表数据流](dev/resource-list-dataflow.md)。
+- 后续方向见[路线规划](roadmap.md)。
 
 ## 用户手册（guide）
 
