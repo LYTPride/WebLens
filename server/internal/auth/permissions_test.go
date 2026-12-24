@@ -58,6 +58,14 @@ func TestPermissionsV2CombinesGroupAndDirectGrantsByHighestRole(t *testing.T) {
 		t.Fatalf("staging role = %q, want viewer", roles[stagingID])
 	}
 
+	for _, capability := range []Capability{CapabilityFileRead, CapabilityFileWrite} {
+		if ok, err := store.UserHasCapability(ctx, user, "cluster-a", "staging", capability); err != nil || ok {
+			t.Fatalf("group viewer %s = %v, %v; want false, nil", capability, ok, err)
+		}
+		if ok, err := store.UserHasCapability(ctx, user, "cluster-a", "default", capability); err != nil || !ok {
+			t.Fatalf("direct operator %s = %v, %v; want true, nil", capability, ok, err)
+		}
+	}
 	allowed, err := store.UserHasCapability(ctx, user, "cluster-a", "staging", CapabilityResourceRead)
 	if err != nil || !allowed {
 		t.Fatalf("viewer resource.read = %v, %v; want true, nil", allowed, err)

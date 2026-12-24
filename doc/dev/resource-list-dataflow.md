@@ -18,15 +18,30 @@ raw state → 派生（Status / 健康 / 排序键等）→ 筛选 / 排序 / �
 - **刷新列表**：递增对应 `*ListNonce`，强制重新 list **当前资源类型**；不替代 watch，watch 在 effect 中继续订阅。
 - **Pod 健康标签**：列表与 **Pods Watch** 均由后端输出 `PodWithHealth`，避免仅用 apiserver 裸 Pod 覆盖后丢失 `healthLabel`。
 - **Age 与时间基准**：列表与 watch 响应携带 **`serverTimeMs`**；前端用 `serverClock.ts` 做锚点 + `performance.now()` 推进逻辑「当前集群时间」，Age 与按 Age 排序与之对齐；本机与集群时间差过大时列表区有轻量提示。详见 [`RESOURCE_LIST_ARCHITECTURE.md`](../../web/src/resourceList/RESOURCE_LIST_ARCHITECTURE.md) 中「服务端时间基准」一节。
-- **Watch 缺口**：连接建立/重连、页面从隐藏恢复等场景可触发 **节流后的 list 合并**（`mergeListSnapshot.ts`），补漏事件而非替代 watch。详见同文档「Watch 缺口与 list 合并补齐」。
+- **Watch 缺口**：常规命名空间列表由 `useResourceList` 负责恢复订阅和重放在途增量。Pods、Nodes 与 Secrets 各自保留专用策略。
 - **访问拒绝（401/403 / forbidden 等）**：对 **Nodes** 等资源，list/watch 若判定为 RBAC 类拒绝，进入 **受限态 UI**，并按 `clusterId + resourceKey` 缓存 **`denied`**，同集群重复进入可减少无效请求；`watchResourceList` 可通过 **`shouldReconnect: false`** 避免 403 循环重连。用户说明见 [资源列表手册 · Nodes 与访问权限](../guide/resource-lists.md)。
+
+## 作用域切换与工作区隔离
+
+- 应用不同集群或命名空间时，`App.tsx` 清空旧列表、展开行和详情，重置列表选择与待确认操作。命名空间不可用时保留用户选定的范围，由用户重新应用作用域。
+- [panelTabId](../../web/src/utils/panelTabId.ts) 将任务类型（含资源种类）、集群 ID、命名空间、名称、可用 UID 和容器编码为元组。工作区请求使用标签保存的目标。编辑保存后，仅在目标属于当前作用域时合并返回值。UID 在此用于区分标签，写请求的并发保护取决于各资源接口。
+- Pod 初次加载及 Ingress 辅助 Service 快照请求期间，前端立即处理 Watch 增量，并在快照返回时重放这段时间收到的事件。切换作用域后忽略已失效的请求结果。
+- Ingress 列表和详情共享 [诊断逻辑](../../web/src/utils/ingressTroubleshoot.ts)。依赖数据不可用时，受影响的规则标为「待确认」，不计入异常规则数。其他规则已确认的异常仍参与总状态计算。
+
+### 回归验证
+
+在 `web/` 下使用 Node 24 运行 `node --test tests/stage01.test.mjs`，检查标签标识、诊断状态和选择器匹配。浏览器联调时可用以下场景复核。
+
+1. 在 A、B 两个集群分别打开同命名空间、同名 Pod 的日志。检查请求中的集群 ID 和标签一致，重复打开同一目标复用标签。
+2. 在 B 打开删除确认框，核对目标集群与资源后取消。确认未提交删除请求。
+3. 延迟 A 的 Service 响应，切换到 B，等待 A 的响应返回。确认 B 的诊断保持不变。再模拟权限不足，检查受影响的规则显示「待确认」。
 
 ## 相关文件速查
 
 | 职责 | 路径 |
 |------|------|
 | Watch 归约（共享） | `web/src/resourceList/watchEventReducer.ts` |
-| 列表与 watch 编排 | `web/src/pages/App.tsx` |
+| 列表与 watch 编排 | `web/src/resourceList/useResourceList.ts`、`web/src/hooks/useSecretsList.ts`、`web/src/pages/App.tsx` |
 | Watch 客户端与重连 | `web/src/api.ts`（`watchPods` / `watchResourceList`；可选 `shouldReconnect` 抑制 401/403 重连） |
 | 资源无权限受限态（通用 UI） | `web/src/components/ResourceAccessDeniedState.tsx` |
 | RBAC 拒绝判定与摘要 | `web/src/utils/k8sAccessErrors.ts` |
@@ -36,13 +51,13 @@ raw state → 派生（Status / 健康 / 排序键等）→ 筛选 / 排序 / �
 | Age 格式化与排序用秒数 | `web/src/utils/k8sCreationTimestamp.ts`、`resourceListSort.ts` |
 | Watch 缺口 list 合并 | `web/src/resourceList/mergeListSnapshot.ts` |
 | Pod 表格 Status 派生 | `web/src/utils/podTableStatus.ts` |
-| 服务端 Pods watch 带健康字段 | `server/internal/httpapi/resources.go`（`watchPodsStream`） |
-| HTTP list 极短软缓存 | 同文件 `listCache`（仅 List，非 Watch） |
+| 服务端 Pods watch 带健康字段 | `server/internal/httpapi/pods.go`（`watchPodsStream`） |
+| HTTP list 极短软缓存 | `server/internal/httpapi/resources.go` 的 `listCache`（仅 List，非 Watch） |
 | PVC 列表表格与列派生 | `web/src/components/PVCListTable.tsx`、`web/src/utils/pvcTable.ts` |
 | PVC describe / 运维 API | `server/internal/httpapi/pvc_ops.go` |
 | Events 列表表格与列/Involved 派生 | `web/src/components/EventsListTable.tsx`、`web/src/utils/eventTable.ts` |
 | Events 默认/列排序比较 | `web/src/utils/resourceListSort.ts`（`compareEventsDefaultTriage`、`compareEventsForSort`） |
-| Events Watch 缺口合并编排 | `web/src/pages/App.tsx` → `runEventsWatchGapFill` |
+| Events Watch 缺口合并编排 | `web/src/resourceList/useResourceList.ts` |
 
 ## 用户向说明
 

@@ -1,6 +1,7 @@
 import React from "react";
+import { ListAgeCell } from "./ListAge";
+import { ResourceTableBody, useRowActions } from "./ResourceTableBody";
 import { ResizableTh } from "./ResizableTh";
-import { ResourceSortArrows } from "./ResourceSortArrows";
 import {
   isEventSortableColumnKey,
   type EventSortRow,
@@ -8,7 +9,6 @@ import {
   type EventSortKey,
   buildEventSortStats,
 } from "../utils/resourceListSort";
-import { formatAgeFromMetadata } from "../utils/k8sCreationTimestamp";
 import {
   formatEventInvolved,
   involvedKindToView,
@@ -116,9 +116,8 @@ export type EventsListTableProps = {
   columnWidths: Partial<Record<(typeof EVENT_COLUMN_KEYS)[number], number>>;
   beginResize: (key: (typeof EVENT_COLUMN_KEYS)[number]) => (e: React.MouseEvent) => void;
   totalWidth: number;
-  listAgeNow: number;
   openDescribe: (row: EventSortRow) => void;
-  onJumpToResource: (involvedKind: string | undefined, nameFilter: string) => void;
+  onJumpToResource: (involvedKind: string | undefined, nameFilter: string, namespace?: string, uid?: string) => void;
   nodesNavBlocked?: boolean;
 };
 
@@ -130,23 +129,13 @@ export function EventsListTable({
   columnWidths,
   beginResize,
   totalWidth,
-  listAgeNow,
   openDescribe,
   onJumpToResource,
   nodesNavBlocked,
 }: EventsListTableProps) {
   const colCount = EVENT_COLUMN_KEYS.length;
 
-  const jumpLabel = (view: ResourceKind): string => {
-    if (view === "pods") return "Pods";
-    if (view === "persistentvolumeclaims") return "PVC";
-    if (view === "services") return "Svc";
-    if (view === "ingresses") return "Ing";
-    if (view === "nodes") return "Node";
-    if (view === "deployments") return "Deploy";
-    if (view === "statefulsets") return "STS";
-    return "跳转";
-  };
+  const actions = useRowActions({ openDescribe, onJumpToResource });
 
   const columnLabel = (k: (typeof EVENT_COLUMN_KEYS)[number]): string => {
     if (k === "type") return "Type";
@@ -182,15 +171,10 @@ export function EventsListTable({
               <ResizableTh
                 key={k}
                 label={columnLabel(k)}
-                sortTrailing={
-                  sk != null && isEventSortableColumnKey(sk) ? (
-                    <ResourceSortArrows
-                      activeDirection={listSort?.key === sk ? listSort.direction : null}
-                      onPickAsc={() => setListSort({ key: sk, direction: "asc" })}
-                      onPickDesc={() => setListSort({ key: sk, direction: "desc" })}
-                    />
-                  ) : undefined
-                }
+                sort={sk != null && isEventSortableColumnKey(sk) ? {
+                  direction: listSort?.key === sk ? listSort.direction : null,
+                  onChange: (direction) => setListSort({ key: sk, direction }),
+                } : undefined}
                 width={columnWidths[k] ?? EVENT_COLUMN_DEFAULTS[k]}
                 thBase={thStyle}
                 onResizeStart={beginResize(k)}
@@ -199,7 +183,11 @@ export function EventsListTable({
           })}
         </tr>
       </thead>
-      <tbody className="wl-table-body">
+      <ResourceTableBody rows={sortedRows} sort={listSort ?? "default"}
+        inputs={() => [
+          nodesNavBlocked,
+        ]}
+        placeholder={<>
           {eventsLoading && sortedRows.length === 0 && (
             <tr className="wl-table-row">
               <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
@@ -214,83 +202,96 @@ export function EventsListTable({
               </td>
             </tr>
           )}
-          {sortedRows.map((row) => {
-            const uid = row.metadata?.uid;
-            const ns = row.metadata?.namespace ?? "";
-            const name = row.metadata?.name ?? "";
-            const rowKey = uid || `${ns}/${name}`;
-            const warn = eventIsWarning(row);
-            const view = involvedKindToView(row.involvedObject?.kind);
-            const filterName = involvedObjectFilterName(row);
-            const age = formatAgeFromMetadata(row.metadata as { creationTimestamp?: string }, listAgeNow);
-            return (
-              <tr
-                key={rowKey}
-                className="wl-table-row"
-                style={{ cursor: "pointer" }}
-                onClick={() => openDescribe(row)}
-              >
-                <td style={{ ...tdStyle, verticalAlign: "top" }}>
-                  <span style={typePillStyle(warn)}>{row.type || "Normal"}</span>
-                </td>
-                <td
-                  style={{
-                    ...tdStyle,
-                    verticalAlign: "top",
-                    wordBreak: "break-word",
-                    whiteSpace: "normal",
-                  }}
-                  title={row.reason}
-                >
-                  {row.reason || "—"}
-                </td>
-                <td
-                  style={{
-                    ...tdStyle,
-                    verticalAlign: "top",
-                    wordBreak: "break-word",
-                    whiteSpace: "normal",
-                  }}
-                  title={row.message}
-                >
-                  {row.message || "—"}
-                </td>
-                <td
-                  style={{ ...tdStyle, verticalAlign: "top", overflow: "visible" }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
-                    <span style={{ fontSize: 12, wordBreak: "break-word" }}>
-                      {formatEventInvolved(row)}
-                    </span>
-                    {view && filterName ? (
-                      <ResourceJumpChip
-                        label={jumpLabel(view)}
-                        compact
-                        disabled={view === "nodes" && nodesNavBlocked}
-                        title={
-                          view === "nodes" && nodesNavBlocked
-                            ? "当前身份无权查看 Nodes"
-                            : `打开 ${jumpLabel(view)} 并过滤「${filterName}」`
-                        }
-                        onClick={() => {
-                          if (view === "nodes" && nodesNavBlocked) return;
-                          onJumpToResource(row.involvedObject?.kind, filterName);
-                        }}
-                      />
-                    ) : null}
-                  </div>
-                </td>
-                <td style={{ ...tdStyle, verticalAlign: "top" }}>{row.metadata?.namespace || "—"}</td>
-                <td style={{ ...tdStyle, verticalAlign: "top" }}>{buildEventSortStats(row).count}</td>
-                <td style={{ ...tdStyle, verticalAlign: "top", fontSize: 12, color: "var(--wl-text-secondary)" }}>
-                  {formatLastSeenCell(row)}
-                </td>
-                <td style={{ ...tdStyle, verticalAlign: "top" }}>{age}</td>
-              </tr>
-            );
-          })}
-      </tbody>
+        </>}
+      >
+        {(row) => <EventRow row={row} actions={actions} nodesNavBlocked={nodesNavBlocked} />}
+      </ResourceTableBody>
     </table>
   );
 }
+
+const jumpLabel = (view: ResourceKind): string => {
+  if (view === "pods") return "Pods";
+  if (view === "persistentvolumeclaims") return "PVC";
+  if (view === "services") return "Svc";
+  if (view === "ingresses") return "Ing";
+  if (view === "nodes") return "Node";
+  if (view === "deployments") return "Deploy";
+  if (view === "statefulsets") return "STS";
+  return "跳转";
+};
+
+const EventRow = React.memo(function EventRow({ row, nodesNavBlocked, actions }: {
+  row: EventSortRow;
+  nodesNavBlocked?: boolean;
+  actions: React.MutableRefObject<Pick<EventsListTableProps, "openDescribe" | "onJumpToResource">>;
+}) {
+  const warn = eventIsWarning(row);
+  const view = involvedKindToView(row.involvedObject?.kind);
+  const filterName = involvedObjectFilterName(row);
+  return (
+    <tr
+      className="wl-table-row"
+      style={{ cursor: "pointer" }}
+      onClick={() => actions.current.openDescribe(row)}
+    >
+      <td style={{ ...tdStyle, verticalAlign: "top" }}>
+        <span style={typePillStyle(warn)}>{row.type || "Normal"}</span>
+      </td>
+      <td
+        style={{
+          ...tdStyle,
+          verticalAlign: "top",
+          wordBreak: "break-word",
+          whiteSpace: "normal",
+        }}
+        title={row.reason}
+      >
+        {row.reason || "—"}
+      </td>
+      <td
+        style={{
+          ...tdStyle,
+          verticalAlign: "top",
+          wordBreak: "break-word",
+          whiteSpace: "normal",
+        }}
+        title={row.message}
+      >
+        {row.message || "—"}
+      </td>
+      <td
+        style={{ ...tdStyle, verticalAlign: "top", overflow: "visible" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
+          <span style={{ fontSize: 12, wordBreak: "break-word" }}>
+            {formatEventInvolved(row)}
+          </span>
+          {view && filterName ? (
+            <ResourceJumpChip
+              label={jumpLabel(view)}
+              compact
+              disabled={view === "nodes" && nodesNavBlocked}
+              title={
+                view === "nodes" && nodesNavBlocked
+                  ? "当前身份无权查看 Nodes"
+                  : `打开 ${jumpLabel(view)} 并过滤「${filterName}」`
+              }
+              onClick={() => {
+                if (view === "nodes" && nodesNavBlocked) return;
+                actions.current.onJumpToResource(row.involvedObject?.kind, filterName, row.involvedObject?.namespace ?? row.metadata?.namespace, row.involvedObject?.uid);
+              }}
+            />
+          ) : null}
+        </div>
+      </td>
+      <td style={{ ...tdStyle, verticalAlign: "top" }}>{row.metadata?.namespace || "—"}</td>
+      <td style={{ ...tdStyle, verticalAlign: "top" }}>{buildEventSortStats(row).count}</td>
+      <td style={{ ...tdStyle, verticalAlign: "top", fontSize: 12, color: "var(--wl-text-secondary)" }}>
+        {formatLastSeenCell(row)}
+      </td>
+      <ListAgeCell metadata={row.metadata} style={{ ...tdStyle, verticalAlign: "top" }} />
+    </tr>
+  );
+});

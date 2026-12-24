@@ -15,7 +15,19 @@ import {
   writeStoredThemeChoice,
 } from "./themeStorage";
 
+const MOTION_KEY = "weblens-motion";
+
+function storedMotion() {
+  try {
+    const value = localStorage.getItem(MOTION_KEY);
+    if (value === "reduced" || value === "enhanced") return value === "reduced";
+  } catch { /* 本地存储不可用时跟随系统 */ }
+  return null;
+}
+
 type ThemeContextValue = {
+  reducedMotion: boolean;
+  toggleMotion: () => void;
   theme: ThemeMode;
   /** 用户显式切换并写入 localStorage */
   setTheme: (mode: ThemeMode) => void;
@@ -33,6 +45,25 @@ function getInitialThemeState(): ThemeMode {
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
+  const [motionChoice, setMotionChoice] = useState(storedMotion);
+  const [systemReduced, setSystemReduced] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const reducedMotion = motionChoice ?? systemReduced;
+
+  useEffect(() => {
+    if (motionChoice !== null) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = () => setSystemReduced(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [motionChoice]);
+
+  const toggleMotion = useCallback(() => {
+    setMotionChoice(!reducedMotion);
+    try {
+      localStorage.setItem(MOTION_KEY, reducedMotion ? "enhanced" : "reduced");
+    } catch { /* 仍保留本次会话的选择 */ }
+  }, [reducedMotion]);
+
   const [theme, setThemeState] = useState<ThemeMode>(getInitialThemeState);
 
   useEffect(() => {
@@ -65,8 +96,10 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       theme,
       setTheme,
       toggleTheme,
+      reducedMotion,
+      toggleMotion,
     }),
-    [theme, setTheme, toggleTheme],
+    [theme, setTheme, toggleTheme, reducedMotion, toggleMotion],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

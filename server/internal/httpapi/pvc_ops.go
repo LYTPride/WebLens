@@ -63,11 +63,11 @@ func buildPvcDescribeView(pvc *corev1.PersistentVolumeClaim) PvcDescribeView {
 	spec := pvc.Spec
 	st := pvc.Status
 	view := PvcDescribeView{
-		Name:         pvc.Name,
-		Namespace:    pvc.Namespace,
-		StatusPhase:  string(st.Phase),
-		Labels:       pvc.Labels,
-		Annotations:  pvc.Annotations,
+		Name:          pvc.Name,
+		Namespace:     pvc.Namespace,
+		StatusPhase:   string(st.Phase),
+		Labels:        pvc.Labels,
+		Annotations:   pvc.Annotations,
 		IsTerminating: pvc.DeletionTimestamp != nil && !pvc.DeletionTimestamp.IsZero(),
 	}
 	if spec.VolumeName != "" {
@@ -138,13 +138,13 @@ func RegisterPVCRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		ctx := c.Request.Context()
 		pvc, err := client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		view := buildPvcDescribeView(pvc)
@@ -161,18 +161,18 @@ func RegisterPVCRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		pvc, err := client.CoreV1().PersistentVolumeClaims(ns).Get(c.Request.Context(), name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		pvc.ManagedFields = nil
 		raw, err := yaml.Marshal(pvc)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.Data(http.StatusOK, "text/yaml; charset=utf-8", raw)
@@ -182,22 +182,22 @@ func RegisterPVCRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		body, err := c.GetRawData()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		var pvc corev1.PersistentVolumeClaim
 		if err := yaml.Unmarshal(body, &pvc); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid YAML: " + err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "invalid YAML: " + err.Error()})
 			return
 		}
 		existing, err := client.CoreV1().PersistentVolumeClaims(ns).Get(c.Request.Context(), name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		pvc.Namespace = ns
@@ -205,7 +205,7 @@ func RegisterPVCRoutes(r *gin.Engine, reg *cluster.Registry) {
 		pvc.ResourceVersion = existing.ResourceVersion
 		updated, err := client.CoreV1().PersistentVolumeClaims(ns).Update(c.Request.Context(), &pvc, metav1.UpdateOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		invalidatePVCListCache(id, ns)
@@ -216,12 +216,12 @@ func RegisterPVCRoutes(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		err := client.CoreV1().PersistentVolumeClaims(ns).Delete(c.Request.Context(), name, metav1.DeleteOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		invalidatePVCListCache(id, ns)

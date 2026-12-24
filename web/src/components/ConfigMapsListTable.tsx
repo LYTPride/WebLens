@@ -1,11 +1,11 @@
 import React, { useEffect, useRef } from "react";
 import type { AuditedActionConfirmRequest } from "./AuditReasonDialog";
+import { ListAgeCell } from "./ListAge";
+import { ResourceTableBody, useRowActions } from "./ResourceTableBody";
 import { ResizableTh } from "./ResizableTh";
-import { ResourceSortArrows } from "./ResourceSortArrows";
 import { SelectionHeaderCell } from "./SelectionHeaderCell";
 import { CopyIcon } from "./icons/CopyIcon";
 import { ResourceRowMenu, ResourceRowMenuItem } from "./ResourceRowMenu";
-import { formatAgeFromMetadata } from "../utils/k8sCreationTimestamp";
 import type { ResourceListSortState } from "../utils/resourceListSort";
 import {
   configMapKey,
@@ -121,7 +121,6 @@ export type ConfigMapsListTableProps = {
   totalWidth: number;
   refsByKey: Map<string, ConfigMapReferenceSummary>;
   risksByKey: Map<string, ConfigMapRisk[]>;
-  listAgeNow: number;
   effectiveClusterId: string | null;
   canWrite: boolean;
   selectedKeys: Set<string>;
@@ -153,7 +152,6 @@ export function ConfigMapsListTable({
   totalWidth,
   refsByKey,
   risksByKey,
-  listAgeNow,
   effectiveClusterId,
   canWrite,
   selectedKeys,
@@ -187,6 +185,11 @@ export function ConfigMapsListTable({
   }, [allVisibleSelected, visibleKeys.length, visibleSelected]);
 
   const colCount = CONFIGMAP_COLUMN_KEYS.length;
+  const actions = useRowActions({
+    onToggleRow, openDescribe, copyName, openEditYamlTab, openConfigEditorTab, downloadYaml, setActionConfirm,
+    deleteConfigMapApi, onDeletedOne,
+  });
+
   return (
     <table
       style={{
@@ -227,15 +230,11 @@ export function ConfigMapsListTable({
               <ResizableTh
                 key={k}
                 label={CONFIGMAP_COLUMN_LABELS[k]}
-                sortTrailing={
-                  sk != null ? (
-                    <ResourceSortArrows
-                      activeDirection={listSort?.key === sk ? listSort.direction : null}
-                      onPickAsc={() => setListSort({ key: sk, direction: "asc" })}
-                      onPickDesc={() => setListSort({ key: sk, direction: "desc" })}
-                    />
-                  ) : undefined
-                }
+                sort={sk != null ? {
+                  initialDirection: sk === "risk" ? "desc" : "asc",
+                  direction: listSort?.key === sk ? listSort.direction : null,
+                  onChange: (direction) => setListSort({ key: sk, direction }),
+                } : undefined}
                 width={columnWidths[k] ?? CONFIGMAP_COLUMN_DEFAULTS[k]}
                 thBase={thStyle}
                 onResizeStart={beginResize(k)}
@@ -244,22 +243,29 @@ export function ConfigMapsListTable({
           })}
         </tr>
       </thead>
-      <tbody className="wl-table-body">
-        {loading && sortedRows.length === 0 && (
-          <tr className="wl-table-row">
-            <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-              加载中…
-            </td>
-          </tr>
-        )}
-        {!loading && sortedRows.length === 0 && (
-          <tr className="wl-table-row">
-            <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-              当前作用域下没有 ConfigMap
-            </td>
-          </tr>
-        )}
-        {sortedRows.map((row) => {
+      <ResourceTableBody rows={sortedRows} sort={listSort}
+        inputs={(_row, key) => [
+          menuOpenKey === key, rowBusyKey === key, refsByKey.get(key), risksByKey.get(key),
+          selectedKeys.has(key), effectiveClusterId, canWrite,
+        ]}
+        placeholder={<>
+          {loading && sortedRows.length === 0 && (
+            <tr className="wl-table-row">
+              <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                加载中…
+              </td>
+            </tr>
+          )}
+          {!loading && sortedRows.length === 0 && (
+            <tr className="wl-table-row">
+              <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                当前作用域下没有 ConfigMap
+              </td>
+            </tr>
+          )}
+        </>}
+      >
+        {(row) => {
           const ns = row.metadata.namespace ?? "";
           const name = row.metadata.name;
           const rowKey = configMapKey(ns, name);
@@ -277,7 +283,6 @@ export function ConfigMapsListTable({
           };
           const risks = risksByKey.get(rowKey) ?? deriveConfigMapRisks(row, refs);
           const size = summarizeConfigMapSize(row);
-          const age = formatAgeFromMetadata(row.metadata, listAgeNow);
           const baseCell: React.CSSProperties = {
             ...tdStyle,
             overflow: "hidden",
@@ -292,7 +297,7 @@ export function ConfigMapsListTable({
                   type="checkbox"
                   aria-label={`选择 ConfigMap ${name}`}
                   checked={selectedKeys.has(rowKey)}
-                  onChange={(e) => onToggleRow(rowKey, e.currentTarget.checked)}
+                  onChange={(e) => actions.current.onToggleRow(rowKey, e.currentTarget.checked)}
                 />
               </td>
               <td style={baseCell} title={name}>
@@ -303,7 +308,7 @@ export function ConfigMapsListTable({
                       className="wl-table-hover-copy__truncate"
                       onClick={(e) => {
                         e.stopPropagation();
-                        openDescribe(row);
+                        actions.current.openDescribe(row);
                       }}
                       style={{
                         padding: 0,
@@ -322,7 +327,7 @@ export function ConfigMapsListTable({
                     className="wl-table-hover-copy__btn"
                     onClick={(e) => {
                       e.stopPropagation();
-                      copyName(name);
+                      actions.current.copyName(name);
                     }}
                     title="复制 ConfigMap 名称"
                     aria-label={`复制 ConfigMap 名称：${name}`}
@@ -350,7 +355,7 @@ export function ConfigMapsListTable({
                   )}
                 </div>
               </td>
-              <td style={baseCell} title={age}>{age}</td>
+              <ListAgeCell metadata={row.metadata} style={baseCell} title />
               <td style={{ ...tdStyle, overflow: "visible" }} onClick={(e) => e.stopPropagation()}>
                 <ResourceRowMenu
                   label={`操作 ConfigMap ${name}`}
@@ -360,46 +365,47 @@ export function ConfigMapsListTable({
                   onOpenChange={(open) => setMenuOpenKey(open ? rowKey : null)}
                 >
                   <ResourceRowMenuItem
-                    icon="✎"
+                    icon="edit"
                     disabled={rowBusy}
                     onClick={() => {
                       setMenuOpenKey(null);
-                      openEditYamlTab(row);
+                      actions.current.openEditYamlTab(row);
                     }}
                   >
                     {canWrite ? "编辑 YAML" : "查看 YAML"}
                   </ResourceRowMenuItem>
                   {canWrite && (
                     <ResourceRowMenuItem
-                      icon="⚙"
+                      icon="settings"
                       disabled={rowBusy}
                       onClick={() => {
                         setMenuOpenKey(null);
-                        openConfigEditorTab(row);
+                        actions.current.openConfigEditorTab(row);
                       }}
                     >
                       编辑配置
                     </ResourceRowMenuItem>
                   )}
                   <ResourceRowMenuItem
-                    icon="⇩"
+                    icon="download"
                     disabled={rowBusy}
                     onClick={() => {
                       setMenuOpenKey(null);
-                      void downloadYaml(row);
+                      void actions.current.downloadYaml(row);
                     }}
                   >
                     下载 YAML
                   </ResourceRowMenuItem>
                   {canWrite && (
                     <ResourceRowMenuItem
-                      icon="🗑"
+                      icon="delete"
                       danger
                       disabled={rowBusy || !effectiveClusterId}
                       onClick={() => {
                         setMenuOpenKey(null);
                         if (!effectiveClusterId) return;
                         const refText = formatConfigMapReferenceSummary(refs);
+                        const { setActionConfirm, deleteConfigMapApi, onDeletedOne } = actions.current;
                         setActionConfirm({
                           title: "确认删除 1 个 ConfigMap？",
                           description:
@@ -433,8 +439,8 @@ export function ConfigMapsListTable({
               </td>
             </tr>
           );
-        })}
-      </tbody>
+        }}
+      </ResourceTableBody>
     </table>
   );
 }

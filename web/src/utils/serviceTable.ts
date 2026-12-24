@@ -5,7 +5,7 @@
 import type { Pod } from "../api";
 
 /** 与 App 内 K8sItem 形状兼容的通用列表行 */
-export type ServiceListRow = { metadata?: { name?: string; namespace?: string }; spec?: unknown; [k: string]: unknown };
+export type ServiceListRow = { metadata?: { name?: string; uid?: string; namespace?: string }; spec?: unknown; [k: string]: unknown };
 
 export type ServicePortExpandRow = {
   name: string;
@@ -20,6 +20,7 @@ export type ServiceEndpointExpandRow = {
   ports: string;
   ready: boolean;
   podName: string;
+  podUid?: string;
   podHealth: string;
   node: string;
   note: string;
@@ -71,7 +72,7 @@ export function deriveServiceEndpointExpandRows(ep: ServiceListRow | undefined, 
   const subsets = (ep as { subsets?: unknown[] }).subsets;
   if (!Array.isArray(subsets)) return [];
   const rows: ServiceEndpointExpandRow[] = [];
-  const podByName = new Map(pods.map((p) => [p.metadata.name, p]));
+  const podByName = new Map(pods.filter(p => p.metadata.namespace === ep.metadata?.namespace).map((p) => [p.metadata.name, p]));
 
   for (const raw of subsets) {
     if (!raw || typeof raw !== "object") continue;
@@ -80,12 +81,12 @@ export function deriveServiceEndpointExpandRows(ep: ServiceListRow | undefined, 
       addresses?: Array<{
         ip?: string;
         nodeName?: string;
-        targetRef?: { kind?: string; name?: string };
+        targetRef?: { kind?: string; name?: string; uid?: string };
       }>;
       notReadyAddresses?: Array<{
         ip?: string;
         nodeName?: string;
-        targetRef?: { kind?: string; name?: string };
+        targetRef?: { kind?: string; name?: string; uid?: string };
       }>;
     };
     const portsStr = formatPortsFromSubset(sub);
@@ -103,6 +104,7 @@ export function deriveServiceEndpointExpandRows(ep: ServiceListRow | undefined, 
           ip: a?.ip ?? "—",
           ports: portsStr,
           ready,
+          podUid: a.targetRef?.uid,
           podName: podName || "—",
           podHealth: pod ? pod.healthLabel || "健康" : "—",
           node: a?.nodeName ?? "—",

@@ -2,9 +2,12 @@ package httpapi
 
 import (
 	"bufio"
+	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"weblens/server/internal/cluster"
 
@@ -37,7 +40,7 @@ func registerLogRoutes(r *gin.Engine, reg *cluster.Registry) {
 
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -57,23 +60,26 @@ func registerLogRoutes(r *gin.Engine, reg *cluster.Registry) {
 
 		req := client.CoreV1().Pods(ns).GetLogs(pod, opts)
 
-		if !follow {
-			data, err := req.DoRaw(c.Request.Context())
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-				return
-			}
-			c.Data(http.StatusOK, "text/plain; charset=utf-8", data)
-			return
-		}
-
-		// streaming follow
 		stream, err := req.Stream(c.Request.Context())
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		defer stream.Close()
+
+		c.Header("Cache-Control", "no-store")
+		if !follow {
+			if c.Query("download") == "true" {
+				c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": pod + "-" + container + "-all-logs.txt"}))
+				c.Header("Content-Type", "text/plain; charset=utf-8")
+				if _, err := io.Copy(c.Writer, stream); err != nil {
+					c.Error(err)
+				}
+				return
+			}
+			writeLogSnapshot(c, stream)
+			return
+		}
 
 		w := c.Writer
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -82,20 +88,20 @@ func registerLogRoutes(r *gin.Engine, reg *cluster.Registry) {
 
 		flusher, ok := w.(http.Flusher)
 		if !ok {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "streaming not supported"})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": "streaming not supported"})
 			return
 		}
 
 		reader := bufio.NewReader(stream)
 		for {
-			line, err := reader.ReadBytes('\n')
+			line, err := reader.ReadSlice('\n')
 			if len(line) > 0 {
 				if _, writeErr := w.Write(line); writeErr != nil {
 					return
 				}
 				flusher.Flush()
 			}
-			if err != nil {
+			if err != nil && err != bufio.ErrBufferFull {
 				// EOF or context cancelled
 				return
 			}
@@ -103,3 +109,51 @@ func registerLogRoutes(r *gin.Engine, reg *cluster.Registry) {
 	})
 }
 
+const maxLogSnapshotBytes = 4 << 20
+
+func writeLogSnapshot(c *gin.Context, stream io.Reader) {
+	data, err := io.ReadAll(io.LimitReader(stream, maxLogSnapshotBytes))
+	if err != nil {
+		writeAPIError(c, http.StatusBadGateway, gin.H{"error": "读取日志失败"})
+		return
+	}
+	// 上翻需要与实时日志重叠的末尾。超过上限时循环覆盖最旧的字节。
+	offset := 0
+	truncated := false
+	if len(data) == maxLogSnapshotBytes {
+		for {
+			n, err := stream.Read(data[offset:])
+			if n > 0 {
+				truncated = true
+				offset = (offset + n) % len(data)
+			}
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				writeAPIError(c, http.StatusBadGateway, gin.H{"error": "读取日志失败"})
+				return
+			}
+		}
+	}
+
+	if truncated {
+		c.Header("X-Log-Truncated", "true")
+	}
+	// 环形缓冲区从 offset 起按时间顺序输出，跳过截断处不完整的 UTF-8 字符。
+	first, second := data[offset:], data[:offset]
+	if truncated {
+		for len(first) > 0 && !utf8.RuneStart(first[0]) {
+			first = first[1:]
+		}
+		if len(first) == 0 {
+			for len(second) > 0 && !utf8.RuneStart(second[0]) {
+				second = second[1:]
+			}
+		}
+	}
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", first)
+	if len(second) > 0 {
+		_, _ = c.Writer.Write(second)
+	}
+}

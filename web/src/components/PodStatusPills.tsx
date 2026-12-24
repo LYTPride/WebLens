@@ -6,6 +6,9 @@ const pillBase: React.CSSProperties = {
   padding: "2px 8px",
   borderRadius: 999,
   fontSize: 11,
+  whiteSpace: "normal",
+  overflowWrap: "anywhere",
+  fontWeight: 600,
   maxWidth: "100%",
   boxSizing: "border-box",
 };

@@ -8,7 +8,7 @@ WebLens 是一个面向 Kubernetes 运维场景的 Web 控制台。它通过浏�
 
 - **登录与权限**：首次部署通过 `scripts/init.sh` 初始化唯一受保护的根管理员 `admin`；根管理员可创建平台管理员或普通用户，创建/重置使用一次性随机临时密码；本机可通过 `scripts/reset-admin-password.sh` 恢复遗失的 root 密码。用户、平台配置和授权保存到 SQLite（默认 `data/weblens.db`）；支持 `viewer/operator` 作用域角色、后端能力拦截及操作审计，最终权限仍与 Kubernetes RBAC 取交集，说明见 `doc/guide/authentication.md`
 - **界面主题**：支持 **浅色 / 深色** 切换（顶栏右上角太阳/月亮 icon），样式由 CSS 变量统一驱动；平台配置入口为同组 **齿轮 icon**，下拉菜单与设置项行为不变
-- **多集群**：作用域选择（cluster + namespace preset）、应用与刷新
+- **多集群**：打开顶栏作用域菜单自动刷新集群列表，搜索后点击目标行的「应用」切换集群与命名空间
 - **Pods / Deployments / StatefulSets**：列表采用 **HTTP List（快照）+ Watch（增量）** 同一套模式；Deployments / StatefulSets 支持 Describe、扩缩容、重启、删除等（以当前版本为准）；Pods Describe 侧栏
 - **列表能力**（Pods、Deployments 等）：主标题为 **类型 · 命名空间 / 条数**（集群与作用域详情见上方「集群与命名空间」小字，避免重复占宽）；Name 筛选、表头拖拽调宽、**按列排序**（Watch 更新后仍按当前排序重排；开启排序时若某行排序位置因数据变化而改变，可有轻量行内提示）；**Age 列** 以服务端下发的 **`serverTimeMs`** 为时间基准（配合前端单调推进），减轻本机时间与集群不一致带来的误判；偏差超阈值时有轻量提示；**Ingress / StatefulSet / Service 行内展开子表** 同样支持表头调宽与格内换行，下拉菜单统一 **body Portal** 定位（见 `doc/dev/portal-dropdown-and-secondary-tables.md`）
 - **YAML 编辑**（Pods、Deployments、StatefulSets、Ingresses、Services、PVCs、ConfigMaps 等）：Monaco（高亮、minimap、折叠、sticky 上下文、搜索与保存），按资源类型走对应 API
@@ -26,6 +26,8 @@ WebLens 是一个面向 Kubernetes 运维场景的 Web 控制台。它通过浏�
 - **底部工作区标签条**：横向滚动 **仅作用于标签区域**；`html`/`body`/`#root` **禁止视口级横向溢出**，避免与标签条 scrollbar 叠成双条、误拖整页；标签滚动区 **底部预留空间 + 略矮横条样式**，减轻悬停/拖动滚动条时遮挡标签标题
 
 ## 快速开始
+
+从源码构建时，后端要求 Go 1.26 或更高版本，`server/go.mod` 指定的工具链为 Go 1.26.12。离线构建或禁用工具链自动下载时，请提前准备 Go 1.26.12 或更新的兼容版本。前端开发和测试建议使用 Node.js 24 与 npm。使用已构建的发布包无需安装这些工具。
 
 ### 1) 后端启动
 
@@ -51,7 +53,7 @@ WebLens 是一个面向 Kubernetes 运维场景的 Web 控制台。它通过浏�
 
 ```bash
 cd server
-go mod tidy
+go mod download
 go run ./cmd/weblens
 ```
 
@@ -59,11 +61,11 @@ go run ./cmd/weblens
 
 ```bash
 cd web
-npm install
+npm ci
 npm run dev
 ```
 
-前端依赖安装后会执行 `postinstall` 脚本，对 Monaco 做与换行相关的兼容性处理；编辑页需 **本地 Monaco 包**（见 `web/src/monaco/monacoInit.ts`），勿依赖外网 CDN。若编辑页长期 **Loading...**，请重新执行 `npm install` / `npm run build`。
+前端依赖安装后会执行 `postinstall` 脚本，对 Monaco 做与换行相关的兼容性处理；编辑页需 **本地 Monaco 包**（见 `web/src/monaco/monacoInit.ts`），勿依赖外网 CDN。若编辑页长期 **Loading...**，请重新执行 `npm ci` 和 `npm run build`。
 
 ### 3) 浏览器访问
 

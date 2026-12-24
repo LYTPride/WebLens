@@ -548,6 +548,8 @@ function eventCountValue(row: EventSortRow): number {
   return 1;
 }
 
+const compareEventText = new Intl.Collator(undefined, { sensitivity: "base", numeric: true }).compare;
+
 export function buildEventSortStats(row: EventSortRow, _nowMs: number = Date.now()): EventSortStats {
   const involved = row.involvedObject;
   const involvedKey = `${(involved?.kind || "").toLowerCase()}/${involved?.name || ""}`;
@@ -579,7 +581,7 @@ export function compareEventsDefaultTriage(
   if (la !== null && lb !== null && la !== lb) return lb - la;
   if (la !== null && lb === null) return -1;
   if (la === null && lb !== null) return 1;
-  return sa.reason.localeCompare(sb.reason, undefined, { sensitivity: "base", numeric: true });
+  return compareEventText(sa.reason, sb.reason);
 }
 
 export function compareEventsForSort(
@@ -601,15 +603,15 @@ export function compareEventsForSort(
         if (la !== null && lb === null) return -1;
         if (la === null && lb !== null) return 1;
       }
-      return sa.reason.localeCompare(sb.reason, undefined, { sensitivity: "base", numeric: true });
+      return compareEventText(sa.reason, sb.reason);
     case "reason":
-      return sa.reason.localeCompare(sb.reason, undefined, { sensitivity: "base", numeric: true });
+      return compareEventText(sa.reason, sb.reason);
     case "message":
-      return sa.message.localeCompare(sb.message, undefined, { sensitivity: "base", numeric: true });
+      return compareEventText(sa.message, sb.message);
     case "involved":
-      return sa.involvedKey.localeCompare(sb.involvedKey, undefined, { sensitivity: "base", numeric: true });
+      return compareEventText(sa.involvedKey, sb.involvedKey);
     case "namespace":
-      return sa.namespace.localeCompare(sb.namespace, undefined, { sensitivity: "base", numeric: true });
+      return compareEventText(sa.namespace, sb.namespace);
     case "count":
       return sa.count - sb.count;
     case "lastSeen": {

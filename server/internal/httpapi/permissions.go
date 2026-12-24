@@ -3,9 +3,11 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"weblens/server/internal/auth"
@@ -21,93 +23,126 @@ const (
 	auditDetailContextKey       = "weblensAuditDetail"
 )
 
+var auditWriteFailures atomic.Uint64
+
 var (
 	errAuditReasonRequired = errors.New("本次资源操作的原因是强制必填项")
 	errAuditReasonTooLong  = errors.New("资源操作原因不能超过 500 个字符")
 	errAuditReasonInvalid  = errors.New("资源操作原因格式不合法")
 )
 
-func requiredCapabilityForRequest(c *gin.Context) auth.Capability {
-	path := c.Request.URL.Path
+type operationRule struct {
+	capability auth.Capability
+	audit      string
+	reason     bool
+	risk       string
+}
+
+// 资源变更的能力、审计动作和原因要求由同一条规则决定。
+var resourceMutations = map[string]operationRule{
+	"resource.delete":  {auth.CapabilityResourceWrite, "resource.delete", true, "high"},
+	"resource.restart": {auth.CapabilityResourceWrite, "resource.restart", true, "high"},
+	"resource.scale":   {auth.CapabilityResourceWrite, "resource.scale", true, "high"},
+	"resource.write":   {auth.CapabilityResourceWrite, "resource.write", true, "high"},
+}
+
+func requestRule(c *gin.Context) operationRule {
+	path, method := c.Request.URL.Path, c.Request.Method
+	get := method == http.MethodGet
+	if !get {
+		switch {
+		case path == "/api/auth/change-password" && method == http.MethodPost:
+			return operationRule{audit: "account.password.change"}
+		case strings.HasPrefix(path, "/api/auth/admin/"):
+			return operationRule{audit: "access.manage", risk: "high"}
+		case path == "/api/config":
+			return operationRule{audit: "platform.config", risk: "high"}
+		case strings.HasPrefix(path, "/api/cluster-combos"):
+			return operationRule{audit: "scope.config", risk: "high"}
+		}
+	}
 	if !strings.HasPrefix(path, "/api/clusters/") {
-		return ""
+		return operationRule{}
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if c.Request.Method == http.MethodGet && len(parts) == 7 && parts[3] == "secrets" && parts[6] == "keys" {
-		return auth.CapabilityResourceWrite
+	if get && len(parts) == 7 && parts[3] == "secrets" && parts[6] == "keys" {
+		return operationRule{capability: auth.CapabilityResourceWrite}
 	}
 	if len(parts) >= 7 && parts[3] == "pods" {
 		switch parts[6] {
 		case "exec":
-			return auth.CapabilityPodExec
-		case "logs":
-			return auth.CapabilityPodLogs
-		case "files":
-			if c.Request.Method == http.MethodGet {
-				return auth.CapabilityFileRead
+			r := operationRule{capability: auth.CapabilityPodExec, risk: "high"}
+			if get {
+				r.audit = "pod.exec"
 			}
-			return auth.CapabilityFileWrite
+			return r
+		case "logs":
+			return operationRule{capability: auth.CapabilityPodLogs}
+		case "files":
+			if get {
+				return operationRule{capability: auth.CapabilityFileRead}
+			}
+			return operationRule{capability: auth.CapabilityFileWrite, audit: "file.write", risk: "high"}
 		}
 	}
-	if c.Request.Method == http.MethodGet {
-		return auth.CapabilityResourceRead
+	if get || method == http.MethodPost && strings.HasSuffix(path, "/configmaps/export") {
+		return operationRule{capability: auth.CapabilityResourceRead}
 	}
-	if strings.HasSuffix(path, "/configmaps/export") && c.Request.Method == http.MethodPost {
-		return auth.CapabilityResourceRead
-	}
-	switch c.Request.Method {
+	switch method {
 	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-		return auth.CapabilityResourceWrite
-	default:
-		return ""
-	}
-}
-
-func auditActionForRequest(c *gin.Context) string {
-	path := c.Request.URL.Path
-	if path == "/api/auth/change-password" && c.Request.Method == http.MethodPost {
-		return "account.password.change"
-	}
-	if c.Request.Method == http.MethodGet {
-		if requiredCapabilityForRequest(c) == auth.CapabilityPodExec {
-			return "pod.exec"
-		}
-		return ""
-	}
-	switch {
-	case strings.HasPrefix(path, "/api/auth/admin/"):
-		return "access.manage"
-	case path == "/api/config" || path == "/api/clusters/reload":
-		return "platform.config"
-	case strings.HasPrefix(path, "/api/cluster-combos"):
-		return "scope.config"
-	}
-	switch requiredCapabilityForRequest(c) {
-	case auth.CapabilityFileWrite:
-		return "file.write"
-	case auth.CapabilityResourceWrite:
 		switch {
-		case c.Request.Method == http.MethodDelete || strings.HasSuffix(path, "/batch-delete"):
-			return "resource.delete"
+		case path == "/api/clusters/reload":
+			return operationRule{capability: auth.CapabilityResourceWrite, audit: "platform.config", risk: "high"}
+		case method == http.MethodDelete || strings.HasSuffix(path, "/batch-delete"):
+			return resourceMutations["resource.delete"]
 		case strings.HasSuffix(path, "/restart"):
-			return "resource.restart"
+			return resourceMutations["resource.restart"]
 		case strings.HasSuffix(path, "/scale"):
-			return "resource.scale"
+			return resourceMutations["resource.scale"]
 		default:
-			return "resource.write"
+			return resourceMutations["resource.write"]
 		}
-	default:
-		return ""
 	}
+	return operationRule{}
 }
 
-func auditActionRequiresOperationLog(action string) bool {
-	switch action {
-	case "resource.write", "resource.delete", "resource.restart", "resource.scale":
-		return true
-	default:
-		return false
+func requiredCapabilityForRequest(c *gin.Context) auth.Capability { return requestRule(c).capability }
+func auditActionForRequest(c *gin.Context) string                 { return requestRule(c).audit }
+func auditActionRequiresOperationLog(action string) bool          { return resourceMutations[action].reason }
+
+func clusterScopeFromPath(c *gin.Context) (clusterID string, namespace string, kind string, batchScoped bool) {
+	parts := strings.Split(strings.Trim(c.Request.URL.Path, "/"), "/")
+	if len(parts) < 3 || parts[0] != "api" || parts[1] != "clusters" {
+		return "", "", "", false
 	}
+	clusterID = parts[2]
+	if len(parts) < 4 {
+		return clusterID, "", "", false
+	}
+	kind = parts[3]
+	if kind == "namespaces" || kind == "reload" {
+		return clusterID, "", kind, false
+	}
+	if kind == "nodes" {
+		return clusterID, "", kind, false
+	}
+	if kind == "configmaps" && len(parts) == 5 && (parts[4] == "batch-delete" || parts[4] == "export") {
+		return clusterID, "", kind, true
+	}
+	if kind == "secrets" && (len(parts) == 4 || (len(parts) == 5 && parts[4] == "watch")) {
+		return clusterID, c.Query("namespace"), kind, false
+	}
+	// Named resources are authorized against the namespace used by the handler.
+	if len(parts) >= 6 {
+		return clusterID, parts[4], kind, false
+	}
+	if ns := c.Query("namespace"); ns != "" {
+		return clusterID, ns, kind, false
+	}
+	if len(parts) >= 5 {
+		return clusterID, parts[4], kind, false
+	}
+	return clusterID, "", kind, false
 }
 
 func auditOperationLogForRequest(c *gin.Context, action string) (string, error) {
@@ -195,7 +230,11 @@ func recordRequestAuditWithResult(
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_ = store.RecordAudit(ctx, record)
+	if err := store.RecordAudit(ctx, record); err != nil {
+		// The handler has already run. Never replay the operation or log its payload.
+		log.Printf("ERROR audit_write_failed request_id=%s user_id=%d action=%s result=%s status=%d failures_total=%d error_type=%T",
+			c.Writer.Header().Get("X-Request-ID"), user.ID, action, result, status, auditWriteFailures.Add(1), err)
+	}
 }
 
 func resourceNameFromPath(path string) string {

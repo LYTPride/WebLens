@@ -8,8 +8,10 @@ import {
   type SecretValueEncoding,
 } from "../api";
 import { AuditReasonDialog } from "./AuditReasonDialog";
+import { useEditorGuard, type EditorGuard } from "./useEditorGuard";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { YamlMonacoEditor } from "./YamlMonacoEditor";
+import { WlSelect } from "./WlSelect";
 import { WlPortal } from "./portal/WlPortal";
 
 type SecretTarget = { clusterId: string; namespace: string; name: string };
@@ -84,11 +86,12 @@ export function SecretYamlPreview({ clusterId, namespace, name }: SecretTarget) 
 }
 
 type SecretKeyEditorProps = SecretTarget & {
+  guard: EditorGuard;
   uid: string;
   onSaved: () => void;
 };
 
-export function SecretKeyEditor({ clusterId, namespace, name, uid, onSaved }: SecretKeyEditorProps) {
+export function SecretKeyEditor({ clusterId, namespace, name, uid, onSaved, guard }: SecretKeyEditorProps) {
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<SecretKeys | null>(null);
   const [key, setKey] = useState("");
@@ -120,6 +123,7 @@ export function SecretKeyEditor({ clusterId, namespace, name, uid, onSaved }: Se
     return () => controller.abort();
   }, [clusterId, namespace, name, uid, revision]);
 
+  const confirmDiscard = useEditorGuard(guard, value !== null);
   const canEdit = !!snapshot && !snapshot.secret.immutable && !!key;
   const target = `${namespace}/${name}`;
   const save = async () => {
@@ -142,33 +146,33 @@ export function SecretKeyEditor({ clusterId, namespace, name, uid, onSaved }: Se
   return (
     <section style={body}>
       <div style={controls}>
-        <label>键名{" "}
-          <select
+        <label className="wl-workspace-field">
+          键名
+          <WlSelect<string>
+            label="键名"
+            width={210}
             value={snapshot ? key : ""}
-            disabled={!snapshot?.keys.length || saving}
-            style={control}
-            onChange={(event) => {
-              setKey(event.currentTarget.value);
+            disabled={saving}
+            options={snapshot?.keys.map(name => [name, name] as const) ?? []}
+            onChange={nextKey => confirmDiscard(() => {
+              setKey(nextKey);
               setValue(null);
               setError(null);
-            }}
-          >
-            {!snapshot?.keys.length && <option value="">—</option>}
-            {snapshot?.keys.map((name) => <option key={name} value={name}>{name}</option>)}
-          </select>
+            })}
+          />
         </label>
-        <label>输入格式{" "}
-          <select
+        <label className="wl-workspace-field">
+          输入格式
+          <WlSelect<SecretValueEncoding>
+            label="输入格式"
+            width={108}
             value={encoding}
             disabled={!canEdit || saving}
-            style={control}
-            onChange={(event) => setEncoding(event.currentTarget.value === "base64" ? "base64" : "text")}
-          >
-            <option value="text">文本</option>
-            <option value="base64">Base64</option>
-          </select>
+            options={[["text", "文本"], ["base64", "Base64"]]}
+            onChange={setEncoding}
+          />
         </label>
-        <button type="button" style={control} disabled={saving} onClick={() => setRevision((n) => n + 1)}>重新加载</button>
+        <button type="button" style={control} disabled={saving} onClick={() => confirmDiscard(() => setRevision((n) => n + 1))}>重新加载</button>
         <button
           type="button"
           style={control}
@@ -205,6 +209,7 @@ export function SecretKeyEditor({ clusterId, namespace, name, uid, onSaved }: Se
             onConfirm={(reason) => { setAuditOpen(false); setAuditReason(reason); }}
           />
           <ConfirmDialog
+            clusterId={clusterId}
             open={auditReason !== null}
             title="确认更新 Secret 键值？"
             description={error ?? (value === "" ? "此操作将把选中的键更新为空值。" : "此操作将替换选中的键值。")}

@@ -126,7 +126,7 @@ export type ConfigMapDescribeContentProps = {
   pods: Pod[];
   ageLabel: string;
   onCopyName: (name: string) => void;
-  onJumpPods?: (podName: string) => void;
+  onJumpPods?: (podName: string, namespace?: string, uid?: string) => void;
 };
 
 export function ConfigMapDescribeContent({
@@ -152,6 +152,7 @@ export function ConfigMapDescribeContent({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <DescribeEventsSection events={events} />
       <section>
         <h4 style={sectionTitle}>影响范围</h4>
         <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", marginBottom: 8 }}>
@@ -186,7 +187,7 @@ export function ConfigMapDescribeContent({
                     <td style={miniTd}>{ref.keyName || ref.volumeName || "—"}</td>
                     <td style={miniTd}>
                       {ref.kind === "Pod" && onJumpPods ? (
-                        <ResourceJumpChip label="Pods" compact onClick={() => onJumpPods(ref.name)} title="打开 Pods 列表并过滤" />
+                        <ResourceJumpChip label="Pods" compact onClick={() => onJumpPods(ref.name, ref.namespace, ref.uid)} title="打开 Pods 列表并过滤" />
                       ) : (
                         "—"
                       )}
@@ -278,8 +279,6 @@ export function ConfigMapDescribeContent({
           <CollapsibleAnnotations annotations={view.annotations} />
         </div>
       </section>
-
-      <DescribeEventsSection events={events} />
     </div>
   );
 }

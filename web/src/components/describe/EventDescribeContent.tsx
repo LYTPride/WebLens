@@ -18,7 +18,7 @@ function formatTime(s: string | undefined): string {
 export type EventDescribeContentProps = {
   event: EventSortRow;
   /** 跳转关联资源页并设置名称过滤（由 InvolvedObject.kind 在 App 内统一解析） */
-  onJumpToResource: (involvedKind: string | undefined, nameFilter: string) => void;
+  onJumpToResource: (involvedKind: string | undefined, nameFilter: string, namespace?: string, uid?: string) => void;
   /** Nodes 无权限时禁用跳转并展示 title */
   nodesNavBlocked?: boolean;
   copyText: (text: string) => void;
@@ -133,7 +133,7 @@ export function EventDescribeContent({
               }
               onClick={() => {
                 if (view === "nodes" && nodesNavBlocked) return;
-                onJumpToResource(event.involvedObject?.kind, filterName);
+                onJumpToResource(event.involvedObject?.kind, filterName, event.involvedObject?.namespace ?? event.metadata?.namespace, event.involvedObject?.uid);
               }}
             />
             <span style={{ fontSize: 11, color: "var(--wl-text-muted)" }}>{formatEventInvolved(event)}</span>

@@ -32,7 +32,6 @@ const (
 var viewerCapabilities = []Capability{
 	CapabilityResourceRead,
 	CapabilityPodLogs,
-	CapabilityFileRead,
 }
 
 var operatorCapabilities = []Capability{

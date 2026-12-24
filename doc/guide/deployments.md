@@ -4,7 +4,7 @@ Deployments 页面位于左侧边栏 **Deployments**，在已应用「集群 + �
 
 ## 列表与筛选
 
-- 顶部 **按 Name 关键字过滤** 与 Pods 等页面共用；**列排序**、**Watch 实时重排** 与 **「刷新列表」清空排序** 等行为与 Pods 共用一套规则，详见 [资源列表说明](./resource-lists.md)。
+- 顶部 **按 Name 关键字过滤** 与 Pods 等页面共用；**列排序**、**Watch 实时重排** 与 **「刷新列表」保留排序** 等行为与 Pods 共用一套规则，详见 [资源列表说明](./resource-lists.md)。
 - 列说明（可调列宽）：
   - **Name / Namespace**：**点击 Name** 从右侧打开 **Describe** 面板（结构化展示，非 `kubectl describe` 纯文本）；Name 旁按钮可复制名称。
   - **Pods**：就绪/期望副本，如 `1/1`、`3/5`。
@@ -22,7 +22,7 @@ Deployments 页面位于左侧边栏 **Deployments**，在已应用「集群 + �
 - 首次进入 Pods 或 Deployments 会加载对应列表。
 - 在 **Pods ⇄ Deployments** 之间切换时，会 **复用已加载的列表数据**，不会每次切换都重新请求整表。
 - 点击 **「刷新列表」** 仅刷新 **当前页面** 的资源类型，不影响另一页面的缓存。
-- 在顶部重新选择作用域并点击 **「应用」** 后，会按新上下文重新加载。
+- 点击顶栏作用域菜单中目标行的 **「应用」** 后，会按新上下文重新加载。
 
 ## 三点菜单
 
@@ -32,7 +32,7 @@ Deployments 页面位于左侧边栏 **Deployments**，在已应用「集群 + �
 |----|------|
 | **Scale** | 弹出对话框修改副本数（非负整数），提交后调用后端并更新当前行。 |
 | **Restart** | 确认后触发滚动更新（annotation `kubectl.kubernetes.io/restartedAt`）。 |
-| **Edit** | 在底部面板打开 **YAML 编辑器**（与 Pod 共用 `PodYamlEditTab` + **Monaco Editor**：内置 **Sticky Scroll**（真实源码行 + 行号 + 着色）、minimap、折叠、搜索、Save / Save & Close / Cancel）。 |
+| **Edit** | 在底部面板打开 **YAML 编辑器**（与 Pod 共用 `PodYamlEditTab` + **Monaco Editor**：内置 **Sticky Scroll**（真实源码行 + 行号 + 着色）、minimap、折叠、搜索、保存 / 保存并关闭 / Cancel）。 |
 | **Delete** | 确认后删除该 Deployment，并从当前列表移除该行。 |
 
 操作进行中该行菜单会暂不可用；失败时通过顶部简短提示反馈错误。
@@ -62,3 +62,9 @@ Deployments 页面位于左侧边栏 **Deployments**，在已应用「集群 + �
 ## 相关文档
 
 - 开发侧 API 与缓存说明见 `doc/dev/changelog.md` 与后端 `resources.go` 中 Deployment 相关路由。
+
+## 所属 Pod 与变更进度
+
+Deployment 详情通过当前命名空间中的 ReplicaSet 控制器 UID 关联 Pod。若无法列出 ReplicaSet，会提示关联数据不可用。StatefulSet 详情直接使用控制器 UID。新建 ReplicaSet 后可刷新详情再查看所属 Pods。
+
+重启、扩缩容提交后，核对目标 UID、generation、控制器观察版本、更新数、就绪数与可用数。新一代尚未观察到时，旧副本就绪不会显示本次操作已完成。缩容到零需额外确认。

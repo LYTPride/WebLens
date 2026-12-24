@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -121,5 +123,78 @@ func TestClusterScopeFromPath(t *testing.T) {
 	clusterID, namespace, kind, batch = clusterScopeFromPath(c)
 	if clusterID != "c1" || namespace != "" || kind != "configmaps" || !batch {
 		t.Fatalf("batch scope = %q/%q kind=%q batch=%v", clusterID, namespace, kind, batch)
+	}
+}
+
+func TestFileAccessByScopeRole(t *testing.T) {
+	for _, tt := range []struct{ method, suffix string }{
+		{"GET", ""}, {"GET", "/download"}, {"POST", "/upload"}, {"POST", "/mkdir"}, {"POST", "/rename"}, {"POST", "/delete"},
+	} {
+		c := permissionTestContext(tt.method, "/api/clusters/c1/pods/prod/p1/files"+tt.suffix)
+		capability := requiredCapabilityForRequest(c)
+		if auth.RoleAllows(auth.AccessRoleViewer, capability) || !auth.RoleAllows(auth.AccessRoleOperator, capability) {
+			t.Errorf("unexpected file access for %s %s", tt.method, tt.suffix)
+		}
+	}
+	if !auth.RoleAllows(auth.AccessRoleViewer, auth.CapabilityPodLogs) {
+		t.Fatal("viewer lost logs")
+	}
+}
+
+func TestAuditFailureIsVisibleAndRedacted(t *testing.T) {
+	store, err := auth.Open(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c := permissionTestContext(http.MethodDelete, "/api/clusters/c1/pods/prod/private-name")
+	c.Request.Header.Set(auditReasonHeader, "private-reason")
+	c.Header("X-Request-ID", "test-id")
+	c.Status(http.StatusNoContent)
+	var out strings.Builder
+	original := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(original)
+	recordRequestAudit(store, c, auth.User{ID: 7, Username: "private-user"}, "resource.delete", "private-detail")
+	if c.Writer.Status() != http.StatusNoContent {
+		t.Fatal("audit failure changed business result")
+	}
+	for _, want := range []string{"audit_write_failed", "request_id=test-id", "action=resource.delete", "result=success", "failures_total="} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in %q", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "private-") {
+		t.Fatal("audit alert exposed sensitive data")
+	}
+}
+
+func TestResourceOperationMatrix(t *testing.T) {
+	for _, tt := range []struct {
+		method, path string
+		capability   auth.Capability
+		action       string
+		reason       bool
+	}{
+		{"GET", "pods", auth.CapabilityResourceRead, "", false},
+		{"GET", "pods/ns/p/logs", auth.CapabilityPodLogs, "", false},
+		{"GET", "pods/ns/p/exec", auth.CapabilityPodExec, "pod.exec", false},
+		{"GET", "pods/ns/p/files/list", auth.CapabilityFileRead, "", false},
+		{"POST", "pods/ns/p/files/upload", auth.CapabilityFileWrite, "file.write", false},
+		{"GET", "secrets/ns/s/keys", auth.CapabilityResourceWrite, "", false},
+		{"POST", "configmaps/export", auth.CapabilityResourceRead, "", false},
+		{"POST", "pods/batch-delete", auth.CapabilityResourceWrite, "resource.delete", true},
+		{"PUT", "deployments/ns/d", auth.CapabilityResourceWrite, "resource.write", true},
+		{"PATCH", "deployments/ns/d/scale", auth.CapabilityResourceWrite, "resource.scale", true},
+		{"POST", "deployments/ns/d/restart", auth.CapabilityResourceWrite, "resource.restart", true},
+		{"DELETE", "secrets/ns/s", auth.CapabilityResourceWrite, "resource.delete", true},
+	} {
+		c := permissionTestContext(tt.method, "/api/clusters/c1/"+tt.path)
+		action := auditActionForRequest(c)
+		if requiredCapabilityForRequest(c) != tt.capability || action != tt.action || auditActionRequiresOperationLog(action) != tt.reason {
+			t.Errorf("%s %s: capability=%s action=%s reason=%v", tt.method, tt.path, requiredCapabilityForRequest(c), action, auditActionRequiresOperationLog(action))
+		}
 	}
 }

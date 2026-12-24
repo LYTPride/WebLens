@@ -31,18 +31,22 @@ export interface Pod {
       name: string;
       restartCount: number;
       ready: boolean;
+      lastState?: { terminated?: { reason?: string; exitCode?: number; finishedAt?: string } };
       state?: {
+        running?: { startedAt?: string };
         waiting?: { reason?: string; message?: string };
-        terminated?: { reason?: string; message?: string; exitCode?: number };
+        terminated?: { reason?: string; message?: string; exitCode?: number; finishedAt?: string };
       };
     }>;
     initContainerStatuses?: Array<{
       name: string;
       restartCount: number;
       ready: boolean;
+      lastState?: { terminated?: { reason?: string; exitCode?: number; finishedAt?: string } };
       state?: {
+        running?: { startedAt?: string };
         waiting?: { reason?: string; message?: string };
-        terminated?: { reason?: string; message?: string; exitCode?: number };
+        terminated?: { reason?: string; message?: string; exitCode?: number; finishedAt?: string };
       };
     }>;
   };
@@ -66,7 +70,7 @@ export interface Pod {
       persistentVolumeClaim?: { claimName?: string };
       configMap?: { name?: string; optional?: boolean; items?: Array<{ key?: string; path?: string }> };
       secret?: { secretName?: string };
-      projected?: { sources?: Array<{ secret?: { name?: string } }> };
+      projected?: { sources?: Array<{ configMap?: { name?: string }; secret?: { name?: string } }> };
       csi?: { nodePublishSecretRef?: { name?: string } };
     }>;
   };
@@ -97,6 +101,9 @@ export interface ContainerFileEntry {
   size: number;
   /** 修改时间（Unix 秒），后端 stat 得到；缺省表示未知 */
   mtime?: number;
+  group?: string;
+  gid?: number;
+  permissions?: string;
 }
 
 export interface ListContainerFilesResponse {
@@ -124,6 +131,10 @@ export interface K8sEvent {
 }
 
 export interface PodDescribe {
+  workload?: { kind: string; name: string; uid: string };
+  services?: string[];
+  servicesUnavailable?: boolean;
+  eventsUnavailable?: boolean;
   pod: Pod;
   events: K8sEvent[];
 }
@@ -190,6 +201,8 @@ export interface DeploymentPodTemplateView {
 }
 
 export interface DeploymentDescribeView {
+  uid?: string;
+  replicaSetUids?: string[] | null;
   name: string;
   namespace: string;
   creationTimestamp?: string;
@@ -283,6 +296,7 @@ export interface ServicePortView {
 }
 
 export interface ServiceEndpointRowView {
+  podUid?: string;
   ip: string;
   ports: string;
   ready: boolean;
@@ -300,6 +314,7 @@ export interface ServiceIngressRefView {
 }
 
 export interface ServiceRelatedPodView {
+  uid?: string;
   name: string;
   phase: string;
   healthLabel: string;
@@ -318,6 +333,8 @@ export interface ServiceDescribeView {
   loadBalancerIngress?: string[];
   ports: ServicePortView[];
   selector?: Record<string, string>;
+  endpointIssue?: string;
+  relatedPodsUnavailable?: boolean;
   endpointReadyCount: number;
   endpointNotReadyCount: number;
   endpointRows: ServiceEndpointRowView[];
@@ -760,14 +777,13 @@ export async function listContainerFiles(
   pod: string,
   container: string,
   path: string,
+  signal?: AbortSignal,
 ): Promise<ListContainerFilesResponse> {
   const res = await api.get<ListContainerFilesResponse>(
     `/api/clusters/${encodeURIComponent(clusterId)}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/files`,
     {
-      params: {
-        container,
-        path,
-      },
+      signal,
+      params: { container, path },
     },
   );
   return res.data;
@@ -829,6 +845,7 @@ export function downloadContainerFilesUrl(
     base,
   );
   url.searchParams.set("container", container);
+  url.searchParams.set("completion", "v1");
   paths.forEach((p) => url.searchParams.append("path", p));
   return url.toString();
 }
@@ -895,25 +912,33 @@ export async function downloadContainerArchiveBlob(
     throw new Error(msg);
   }
 
+  let blob: Blob;
   if (!res.body) {
-    const blob = await res.blob();
-    opts?.onProgress?.({ loaded: blob.size, total: total ?? (blob.size > 0 ? blob.size : null) });
-    return blob;
-  }
-
-  const reader = res.body.getReader();
-  let loaded = 0;
-  const chunks: BlobPart[] = [];
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value?.byteLength) {
-      loaded += value.byteLength;
-      chunks.push(value);
-      opts?.onProgress?.({ loaded, total });
+    blob = await res.blob();
+  } else {
+    const reader = res.body.getReader();
+    let loaded = 0;
+    const chunks: BlobPart[] = [];
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value?.byteLength) {
+        loaded += value.byteLength;
+        chunks.push(value);
+        opts?.onProgress?.({ loaded, total });
+      }
     }
+    blob = new Blob(chunks);
   }
-  return new Blob(chunks);
+  if (res.headers.get("X-WebLens-Completion") === "v1") {
+    const marker = "WebLens-Tar-Complete";
+    if (await blob.slice(-marker.length).text() !== marker) {
+      throw new Error("打包未完成，请检查文件是否可读后重试");
+    }
+    blob = blob.slice(0, -marker.length);
+  }
+  if (!blob.size) throw new Error("未收到文件，请检查容器内是否可用 tar");
+  return blob;
 }
 
 export type PodWatchEventType = "ADDED" | "MODIFIED" | "DELETED" | "ERROR" | "BOOKMARK";
@@ -968,6 +993,7 @@ export function watchPods(
     onError?: (err: Error) => void;
     /** 每次建立新 HTTP 连接并开始读流时调用（含首次与断线重连），用于 list 合并补齐 watch 缺口 */
     onConnectionEstablished?: () => void;
+    onConnectionChange?: (state: "实时同步" | "正在重连" | "暂无访问权限") => void;
   },
 ): () => void {
   const base = typeof window !== "undefined" ? window.location.origin : "";
@@ -992,15 +1018,19 @@ export function watchPods(
   const connect = () => {
     if (cancelled) return;
     fetchAbort = new AbortController();
+    let denied = false;
     const sig = fetchAbort.signal;
     fetch(url.toString(), { credentials: "same-origin", signal: sig })
       .then(async (res) => {
+        denied = res.status === 403;
         if (!res.ok) {
           if (res.status === 401 || res.status === 403) emitAuthEvent(res.status === 401 ? "SESSION_EXPIRED" : "SCOPE_FORBIDDEN", res.statusText || `HTTP ${res.status}`);
           throw new Error(`HTTP ${res.status}`);
         }
         const reader = res.body?.getReader();
         if (!reader) throw new Error("No response body");
+        if (cancelled) return;
+        opts.onConnectionChange?.("实时同步");
         opts.onConnectionEstablished?.();
         await readWatchLineStream(reader, (line) => {
           try {
@@ -1032,6 +1062,7 @@ export function watchPods(
       })
       .finally(() => {
         if (cancelled) return;
+        opts.onConnectionChange?.(denied ? "暂无访问权限" : "正在重连");
         clearReconnect();
         reconnectTimer = setTimeout(connect, 600);
       });
@@ -1059,6 +1090,7 @@ export function watchResourceList<T = any>(
     onEvent: (ev: ResourceWatchEvent<T>) => void;
     onError?: (err: Error) => void;
     onConnectionEstablished?: () => void;
+    onConnectionChange?: (state: "实时同步" | "正在重连" | "暂无访问权限") => void;
     resourceVersion?: string;
     /** 接管重连，适用于需要重新 List 获取新版本的资源。 */
     onDisconnect?: (httpStatus?: number) => void;
@@ -1103,6 +1135,8 @@ export function watchResourceList<T = any>(
         }
         const reader = res.body?.getReader();
         if (!reader) throw new Error("No response body");
+        if (cancelled) return;
+        opts.onConnectionChange?.("实时同步");
         opts.onConnectionEstablished?.();
         await readWatchLineStream(reader, (line) => {
           try {
@@ -1128,6 +1162,7 @@ export function watchResourceList<T = any>(
       .finally(() => {
         if (cancelled) return;
         clearReconnect();
+        opts.onConnectionChange?.(httpStatus === 403 ? "暂无访问权限" : "正在重连");
         if (suppressReconnect) return;
         if (opts.onDisconnect) {
           opts.onDisconnect(httpStatus);
@@ -1170,32 +1205,28 @@ export async function fetchDeploymentDescribe(
   return res.data;
 }
 
-export async function fetchPodLogs(
-  clusterId: string,
-  namespace: string,
-  pod: string,
-  container?: string,
-  follow = false,
-  previous = false,
-  timestamps = false,
-  sinceTime?: string,
-) {
-  const res = await api.get<string>(
-    `/api/clusters/${encodeURIComponent(
-      clusterId,
-    )}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/logs`,
-    {
-      params: {
-        container,
-        follow,
-        previous,
-        timestamps,
-        ...(sinceTime ? { sinceTime } : {}),
-      },
-      responseType: "text",
-    },
+export function podLogsUrl(clusterId: string, namespace: string, pod: string, opts: {
+  container?: string;
+  tailLines?: number;
+  previous?: boolean;
+  timestamps?: boolean;
+  download?: boolean;
+}) {
+  const url = new URL(
+    `/api/clusters/${encodeURIComponent(clusterId)}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/logs`,
+    window.location.origin,
   );
-  return res.data;
+  if (opts.container) url.searchParams.set("container", opts.container);
+  if (opts.tailLines != null) url.searchParams.set("tailLines", String(opts.tailLines));
+  if (opts.previous) url.searchParams.set("previous", "true");
+  if (opts.timestamps) url.searchParams.set("timestamps", "true");
+  if (opts.download) url.searchParams.set("download", "true");
+  return url;
+}
+
+export async function fetchPodLogs(url: URL, signal: AbortSignal) {
+  const res = await api.get<string>(url.toString(), { responseType: "text", signal });
+  return { text: res.data, truncated: res.headers["x-log-truncated"] === "true" };
 }
 
 /**
@@ -1216,17 +1247,9 @@ export function streamPodLogs(
   },
 ): () => void {
   const ac = new AbortController();
-  const base = typeof window !== "undefined" ? window.location.origin : "";
-  const url = new URL(
-    `/api/clusters/${encodeURIComponent(clusterId)}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/logs`,
-    base,
-  );
-  url.searchParams.set("follow", "true");
-  if (opts.container) url.searchParams.set("container", opts.container);
-  if (opts.tailLines != null) url.searchParams.set("tailLines", String(opts.tailLines));
-  if (opts.previous) url.searchParams.set("previous", "true");
-  if (opts.timestamps) url.searchParams.set("timestamps", "true");
-   if (opts.sinceTime) url.searchParams.set("sinceTime", opts.sinceTime);
+  const url = podLogsUrl(clusterId, namespace, pod, opts);
+  if (!opts.previous) url.searchParams.set("follow", "true");
+  if (opts.sinceTime) url.searchParams.set("sinceTime", opts.sinceTime);
 
   fetch(url.toString(), { credentials: "same-origin", signal: ac.signal })
     .then(async (res) => {
@@ -1239,7 +1262,11 @@ export function streamPodLogs(
       const decoder = new TextDecoder();
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          const tail = decoder.decode();
+          if (tail) opts.onChunk(tail);
+          break;
+        }
         opts.onChunk(decoder.decode(value, { stream: true }));
       }
     })
@@ -1790,6 +1817,7 @@ export function podExecWsUrl(
     origin,
   );
   if (container) u.searchParams.set("container", container);
+  u.searchParams.set("resize", "v1");
   return (u.protocol === "https:" ? "wss:" : "ws:") + "//" + u.host + u.pathname + u.search;
 }
 

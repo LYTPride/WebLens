@@ -21,7 +21,7 @@ echo "=== WebLens 部署包构建 ==="
 
 # 0. 前置检查
 if ! command -v go &>/dev/null; then
-  echo "Error: go not found. Please install Go (>=1.22)." >&2
+  echo "Error: go not found. Please install Go 1.26 or later (recommended toolchain: Go 1.26.12)." >&2
   exit 1
 fi
 if ! command -v npm &>/dev/null; then
@@ -64,7 +64,7 @@ rm -rf web/dist
     echo ">> 安装前端依赖（npm install）..."
     npm install
   fi
-  npm run build
+  WEBLENS_VERSION="$VERSION" npm run build
 )
 if [[ ! -f web/dist/index.html ]]; then
   echo "Error: web/dist/index.html not found. Run: cd web && npm run build" >&2

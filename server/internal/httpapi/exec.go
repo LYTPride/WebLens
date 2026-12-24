@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net/http"
@@ -34,12 +35,12 @@ func registerExecRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.Store)
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -68,7 +69,7 @@ func registerExecRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.Store)
 
 		exec, err := remotecommand.NewSPDYExecutor(restCfg, "POST", req.URL())
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 
@@ -136,31 +137,46 @@ func registerExecRoutes(r *gin.Engine, reg *cluster.Registry, store *auth.Store)
 		pipeR, pipeW := io.Pipe()
 		defer pipeW.Close()
 
-		// 终端大小：为避免 shell 认为列宽过小导致长命令/历史行频繁回到行首覆盖，
-		// 这里提供一个固定的、略大的 TerminalSizeQueue，至少让容器侧认为有足够宽度。
-		sizeQueue := &fixedSizeQueue{
-			size: remotecommand.TerminalSize{
-				Width:  200,
-				Height: 40,
-			},
+		// 旧客户端继续使用固定初始尺寸。只有收到确认的新客户端才会发送尺寸帧。
+		resize := c.Query("resize") == "v1"
+		sizeQueue := &terminalSizes{ctx: streamCtx, updates: make(chan remotecommand.TerminalSize, 1)}
+		if resize {
+			if err := conn.WriteMessage(websocket.TextMessage, []byte("resize-v1")); err != nil {
+				return
+			}
+		} else {
+			sizeQueue.updates <- remotecommand.TerminalSize{Width: 200, Height: 40}
 		}
 
 		writer := &wsWriter{conn: conn, mu: &sync.Mutex{}}
 		go func() {
 			defer pipeR.Close()
-			_ = exec.StreamWithContext(streamCtx, remotecommand.StreamOptions{
+			err := exec.StreamWithContext(streamCtx, remotecommand.StreamOptions{
 				Stdin:             pipeR,
 				Stdout:            writer,
 				Stderr:            writer,
 				Tty:               true,
 				TerminalSizeQueue: sizeQueue,
 			})
+			if streamCtx.Err() != nil {
+				return
+			}
+			code := websocket.CloseNormalClosure
+			if err != nil {
+				code = websocket.CloseInternalServerErr
+			}
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(time.Second))
+			_ = conn.Close() // shell 退出时同时解除 ReadMessage 的阻塞
 		}()
 
 		for {
-			_, data, err := conn.ReadMessage()
+			kind, data, err := conn.ReadMessage()
 			if err != nil {
 				break
+			}
+			if resize && kind == websocket.BinaryMessage {
+				sizeQueue.update(data)
+				continue
 			}
 			if _, err := pipeW.Write(data); err != nil {
 				break
@@ -184,17 +200,32 @@ func (w *wsWriter) Write(p []byte) (n int, err error) {
 	return len(p), nil
 }
 
-// fixedSizeQueue implements remotecommand.TerminalSizeQueue with a single fixed size.
-// 这里只需要在会话开始时给容器一个相对宽裕的终端尺寸，后续不再动态调整。
-type fixedSizeQueue struct {
-	size remotecommand.TerminalSize
-	sent bool
+type terminalSizes struct {
+	ctx     context.Context
+	updates chan remotecommand.TerminalSize
 }
 
-func (q *fixedSizeQueue) Next() *remotecommand.TerminalSize {
-	if q.sent {
-		return nil
+// 单个 WebSocket 读取循环写入，只保留拖动过程中最新的列数和行数。
+func (q *terminalSizes) update(data []byte) {
+	if len(data) != 4 {
+		return
 	}
-	q.sent = true
-	return &q.size
+	size := remotecommand.TerminalSize{Width: binary.BigEndian.Uint16(data), Height: binary.BigEndian.Uint16(data[2:])}
+	if size.Width == 0 || size.Height == 0 {
+		return
+	}
+	select {
+	case <-q.updates:
+	default:
+	}
+	q.updates <- size
+}
+
+func (q *terminalSizes) Next() *remotecommand.TerminalSize {
+	select {
+	case <-q.ctx.Done():
+		return nil
+	case size := <-q.updates:
+		return &size
+	}
 }

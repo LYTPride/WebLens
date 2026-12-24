@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,13 +28,33 @@ type fileEntry struct {
 	Type string `json:"type"` // "file" | "dir"
 	Size int64  `json:"size"` // -1 表示未知；dir 通常为 -1
 	// Mtime 为可选的修改时间（Unix 秒），由 stat -c %Y 取得；nil 表示未知
-	Mtime *int64 `json:"mtime,omitempty"`
+	Mtime       *int64  `json:"mtime,omitempty"`
+	Group       string  `json:"group,omitempty"`
+	GID         *uint32 `json:"gid,omitempty"`
+	Permissions string  `json:"permissions,omitempty"`
 }
 
 type listFilesResponse struct {
 	Path  string      `json:"path"`
 	Items []fileEntry `json:"items"`
 }
+
+// 使用 shell 展开保留文件名中的空白。每项仅调用一次 stat，不读取 FIFO 等特殊文件。
+const listFilesScript = `
+export LC_ALL=C
+cd "$1" || exit 2
+[ -r . ] || { printf 'Permission denied\n' >&2; exit 2; }
+for n in .[!.]* ..?* *; do
+    [ -e "./$n" ] || [ -L "./$n" ] || continue
+    meta=$(stat -c '%s %Y %A %g %G' "./$n" 2>/dev/null) || meta='-1 '
+    kind=file
+    size=${meta%% *}
+    if [ -d "./$n" ] && [ ! -L "./$n" ]; then
+        kind=dir
+        size=-1
+    fi
+    printf '%s\t%s\t%s\t%s\n\000' "$n" "$kind" "$size" "${meta#* }"
+done`
 
 func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 	// List directory
@@ -44,35 +65,14 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
-
-		// 通过 /bin/sh 执行 list：使用 ls -1Ap 区分目录（带 /），并尽力获取文件 size、mtime（stat）
-		// 输出格式：name<TAB>type<TAB>size<TAB>mtimeUnix（mtime 为空表示未知）
-		safePath := strings.ReplaceAll(p, `'`, `'\''`)
-		cmd := fmt.Sprintf(
-			`DIR='%s'; `+
-				`cd "$DIR" 2>/dev/null || { printf '__ERR__\tfile\t-1\n'; exit 2; }; `+
-				`ls -1Ap 2>/dev/null | while IFS= read -r n; do `+
-				`[ -z "$n" ] && continue; `+
-				`case "$n" in "."|".." ) continue;; esac; `+
-				`if [ "${n#*\/}" != "$n" ]; then `+ // endswith /
-				`d="${n%%/}"; mt=$(stat -c %%Y "$d" 2>/dev/null || echo ""); `+
-				`printf '%%s\tdir\t-1\t%%s\n' "$d" "$mt"; `+
-				`else `+
-				`sz=$( (stat -c %%s "$n" 2>/dev/null) || (wc -c < "$n" 2>/dev/null) || echo -1 ); `+
-				`mt=$(stat -c %%Y "$n" 2>/dev/null || echo ""); `+
-				`printf '%%s\tfile\t%%s\t%%s\n' "$n" "$sz" "$mt"; `+
-				`fi; `+
-				`done`,
-			safePath,
-		)
 
 		stdout, stderr, err := execInPodCapture(
 			c.Request.Context(),
@@ -81,15 +81,19 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			ns,
 			podName,
 			container,
-			[]string{"/bin/sh", "-c", cmd},
+			[]string{"/bin/sh", "-c", listFilesScript, "list", p},
 			5*time.Second,
 		)
 		if err != nil {
 			msg := strings.TrimSpace(stderr)
+			if strings.Contains(msg, "No such file or directory") || strings.Contains(msg, "can't cd to") {
+				writeAPIError(c, http.StatusNotFound, gin.H{"error": "路径不存在，请检查"})
+				return
+			}
 			if msg == "" {
 				msg = err.Error()
 			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": msg})
 			return
 		}
 		items := parseFileEntries(stdout)
@@ -104,18 +108,18 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			Path string `json:"path"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Path) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 path"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 path"})
 			return
 		}
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -135,7 +139,7 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			if msg == "" {
 				msg = err.Error()
 			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": msg})
 			return
 		}
 		c.Status(http.StatusOK)
@@ -150,18 +154,18 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			To   string `json:"to"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.From) == "" || strings.TrimSpace(body.To) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 from/to"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 from/to"})
 			return
 		}
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -182,7 +186,7 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			if msg == "" {
 				msg = err.Error()
 			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": msg})
 			return
 		}
 		c.Status(http.StatusOK)
@@ -196,18 +200,18 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			Paths []string `json:"paths"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil || len(body.Paths) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 paths"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 paths"})
 			return
 		}
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -219,7 +223,7 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			quoted = append(quoted, fmt.Sprintf("'%s'", strings.ReplaceAll(p, `'`, `'\''`)))
 		}
 		if len(quoted) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "paths 为空"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "paths 为空"})
 			return
 		}
 
@@ -238,7 +242,7 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			if msg == "" {
 				msg = err.Error()
 			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": msg})
 			return
 		}
 		c.Status(http.StatusOK)
@@ -250,18 +254,18 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 		container := c.Query("container")
 		paths := c.QueryArray("path")
 		if len(paths) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 path"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 path"})
 			return
 		}
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -279,16 +283,20 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			}
 			dir := path.Dir(clean)
 			base := path.Base(clean)
-			parts = append(parts, "-C", dir, base)
+			parts = append(parts, "-C", dir, "./"+base)
 		}
 		if len(parts) <= 3 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "path 为空"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "path 为空"})
 			return
 		}
 
 		c.Writer.Header().Set("Content-Type", "application/x-tar")
 		c.Writer.Header().Set("Content-Disposition", `attachment; filename="weblens-files.tar"`)
-		c.Writer.WriteHeader(http.StatusOK)
+		// 浏览器请求带完成标记的流，区分成功和 tar 在响应中途失败。
+		verified := c.Query("completion") == "v1"
+		if verified {
+			c.Header("X-WebLens-Completion", "v1")
+		}
 
 		stderr, err := execInPodStreamStdout(
 			c.Request.Context(),
@@ -302,9 +310,19 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			2*time.Minute,
 		)
 		if err != nil {
-			// 这里 Header 已写出，无法再返回 JSON；仅记录 stderr 并终止连接
-			_ = stderr
+			if !c.Writer.Written() {
+				c.Writer.Header().Del("Content-Disposition")
+				c.Writer.Header().Del("Content-Type")
+				msg := strings.TrimSpace(stderr)
+				if msg == "" {
+					msg = err.Error()
+				}
+				writeAPIError(c, http.StatusInternalServerError, gin.H{"error": msg})
+			}
 			return
+		}
+		if verified {
+			_, _ = c.Writer.Write([]byte("WebLens-Tar-Complete"))
 		}
 	})
 
@@ -312,32 +330,32 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 	r.POST("/api/clusters/:id/pods/:namespace/:pod/files/upload", func(c *gin.Context) {
 		id, ns, podName := c.Param("id"), c.Param("namespace"), c.Param("pod")
 		container := c.Query("container")
-		dstPath := strings.TrimSpace(c.PostForm("path"))
-		if dstPath == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 path"})
+		dstPath := c.PostForm("path")
+		if strings.TrimSpace(dstPath) == "" {
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 path"})
 			return
 		}
 
 		fh, err := c.FormFile("file")
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请提供 file"})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": "请提供 file"})
 			return
 		}
 
 		restCfg, ok := reg.RestConfig(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
 		file, err := fh.Open()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		defer file.Close()
@@ -361,7 +379,7 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 			if msg == "" {
 				msg = err.Error()
 			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": msg})
 			return
 		}
 		c.Status(http.StatusOK)
@@ -369,15 +387,23 @@ func registerFileRoutes(r *gin.Engine, reg *cluster.Registry) {
 }
 
 func parseFileEntries(out string) []fileEntry {
-	lines := strings.Split(out, "\n")
+	// NUL 不会出现在文件名中。旧的逐行输出仍可解析。
+	framed := strings.Contains(out, "\x00")
+	separator := "\n"
+	if framed {
+		separator = "\n\x00"
+	}
+	lines := strings.Split(out, separator)
 	items := make([]fileEntry, 0, len(lines))
 	for _, line := range lines {
-		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
-
 		parts := strings.Split(line, "\t")
+		if framed && len(parts) > 4 {
+			i := len(parts) - 3
+			parts = append([]string{strings.Join(parts[:i], "\t")}, parts[i:]...)
+		}
 		if len(parts) < 3 {
 			// 兼容性调试：如果 stdout 不包含真实 TAB，前端会表现为“空目录”。
 			trunc := line
@@ -420,17 +446,27 @@ func parseFileEntries(out string) []fileEntry {
 			log.Printf("[files] parseFileEntries warn: parse size failed line=%q", trunc)
 		}
 
-		var mtime *int64
+		entry := fileEntry{Name: name, Type: typ, Size: size}
 		if len(parts) >= 4 {
-			ms := strings.TrimSpace(parts[3])
-			if ms != "" {
-				if v, err := parseInt64(ms); err == nil {
-					mtime = &v
+			// 旧记录只含 mtime。组名放在末尾，保留其内部的空格。
+			meta := strings.SplitN(strings.TrimSpace(parts[3]), " ", 4)
+			if sec, err := strconv.ParseInt(meta[0], 10, 64); err == nil {
+				entry.Mtime = &sec
+			}
+			if len(meta) >= 2 && len(meta[1]) == 10 {
+				entry.Permissions = meta[1][1:] // %A 首位是文件类型
+			}
+			if len(meta) >= 3 {
+				if id, err := strconv.ParseUint(meta[2], 10, 32); err == nil {
+					gid := uint32(id)
+					entry.GID = &gid
 				}
 			}
+			if len(meta) == 4 && meta[3] != "UNKNOWN" && meta[3] != "?" {
+				entry.Group = meta[3]
+			}
 		}
-
-		items = append(items, fileEntry{Name: name, Type: typ, Size: size, Mtime: mtime})
+		items = append(items, entry)
 	}
 	return items
 }
@@ -567,4 +603,3 @@ func execInPodStreamStdin(
 	})
 	return errBuf.String(), err
 }
-

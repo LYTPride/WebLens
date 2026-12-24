@@ -1,3 +1,4 @@
+import type { indexPodSelectors } from "./ingressTroubleshoot";
 /**
  * Services 列表：结合 Endpoints 与同作用域 Pod 缓存做运维向状态摘要（与 Pods 健康标签风格对齐）。
  */
@@ -56,15 +57,6 @@ function selectorKeys(sel: Record<string, string> | undefined): number {
   return Object.keys(sel).length;
 }
 
-function podsMatchingSelector(pods: Pod[], ns: string, selector: Record<string, string> | undefined): Pod[] {
-  if (!selector || Object.keys(selector).length === 0) return [];
-  return pods.filter((p) => {
-    if ((p.metadata.namespace ?? "") !== ns) return false;
-    const labels = (p.metadata as { labels?: Record<string, string> }).labels ?? {};
-    return Object.entries(selector).every(([k, v]) => labels[k] === v);
-  });
-}
-
 function podWorstHealthRank(pods: Pod[]): number {
   let m = 0;
   const r: Record<string, number> = { 健康: 0, 关注: 1, 警告: 2, 严重: 3 };
@@ -101,7 +93,7 @@ export function formatEndpointColumnSummary(d: ServiceListDiagnostics): string {
  * @param svc 原始 Service 对象
  * @param ep 同名 Endpoints 对象（若无则为 undefined）
  */
-export function buildServiceListDiagnostics(svc: unknown, ep: unknown | undefined, pods: Pod[]): ServiceListDiagnostics {
+export function buildServiceListDiagnostics(svc: unknown, ep: unknown | undefined, matchPods: ReturnType<typeof indexPodSelectors>): ServiceListDiagnostics {
   const meta = (svc as { metadata?: { namespace?: string; name?: string } })?.metadata;
   const ns = meta?.namespace ?? "";
   const spec = getSpec(svc);
@@ -133,7 +125,7 @@ export function buildServiceListDiagnostics(svc: unknown, ep: unknown | undefine
     };
   }
 
-  const matched = podsMatchingSelector(pods, ns, spec?.selector);
+  const matched = matchPods(ns, spec?.selector);
   const hasStandardTraffic =
     st === "ClusterIP" || st === "NodePort" || st === "LoadBalancer";
 

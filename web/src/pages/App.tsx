@@ -1,8 +1,44 @@
-import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  loggedPodAgeRowByUid,
+  POD_COLUMN_KEYS,
+  POD_COLUMN_DEFAULTS,
+  MIN_COL_WIDTH,
+  nsNameRowKey,
+  parseNsNameRowKey,
+  LIST_SELECT_COL_WIDTH,
+  DEPLOY_COLUMN_KEYS,
+  DEPLOY_COLUMN_DEFAULTS,
+  deployColumnMinWidth,
+  STS_COLUMN_KEYS,
+  STS_COLUMN_DEFAULTS,
+  stsColumnMinWidth,
+  INGRESS_COLUMN_KEYS,
+  INGRESS_COLUMN_DEFAULTS,
+  ingressColumnMinWidth,
+  mergeDeploymentIntoList,
+  thStyle,
+  tdStyle,
+  K8sItem,
+  DeploymentRow,
+  StatefulSetRow,
+  IngressRow,
+} from "../resourceList/tableDefinitions";
+import { useResourceList } from "../resourceList/useResourceList";
+import "../theme/settings.css";
+import { Z_INDEX } from "../constants/zLayers";
+import { useWorkspaceTabs } from "../hooks/useWorkspaceTabs";
+import { useResourceNavigation } from "../hooks/useResourceNavigation";
+import { OperationProgress } from "../components/OperationProgress";
+import { deploymentOperation, type Operation } from "../utils/operationProgress";
+import { PodDiagnostics } from "../components/describe/PodDiagnostics";
+import { locate, ownedPods, type WorkloadFilter, type ResourceTarget } from "../utils/resourceNavigation";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ClusterSummary,
   fetchClusters,
   fetchPods,
+  type ResourceWatchEvent,
+  type PodWatchEvent,
   Pod,
   getPodContainerNames,
   reloadClustersFromBackend,
@@ -35,9 +71,6 @@ import {
   type IngressDescribe,
   type ServiceDescribe,
   scaleStatefulSet,
-  restartStatefulSet,
-  deleteStatefulSet,
-  deleteIngress,
   deleteService,
   fetchPvcDescribe,
   deletePvc,
@@ -47,7 +80,6 @@ import {
   fetchConfigMapDescribe,
   fetchConfigMapYaml,
   deleteConfigMap,
-  batchDeleteConfigMaps,
   exportConfigMapsYaml,
   type ConfigMap,
   type ConfigMapDescribe,
@@ -56,16 +88,15 @@ import {
   type SecretSummary,
 } from "../api";
 import { Sidebar } from "../components/Sidebar";
+import { MotionToggleButton } from "../components/MotionToggleButton";
 import { ThemeToggleButton } from "../components/ThemeToggleButton";
-import { AdminAccessModal } from "../auth/AdminAccessModal";
+import { AboutDialog } from "../components/AboutDialog";
 import { UserMenu } from "../auth/UserMenu";
 import { useAuth } from "../auth/AuthContext";
 import { canInScope, scopeAccessRole, scopeRoleLabel } from "../auth/permissions";
 import { ResourceTable, type Column } from "../components/ResourceTable";
-import { BottomPanel, type PanelTab } from "../components/BottomPanel";
-import { ResizableTh } from "../components/ResizableTh";
-import { ResourceSortArrows } from "../components/ResourceSortArrows";
-import { SelectionHeaderCell } from "../components/SelectionHeaderCell";
+import { BottomPanel } from "../components/BottomPanel";
+import { PanelTransition } from "../components/PanelTransition";
 import {
   sortByState,
   comparePodsForSort,
@@ -78,11 +109,6 @@ import {
   compareEventsForSort,
   compareEventsDefaultTriage,
   buildEventSortStats,
-  isPodSortableColumnKey,
-  isDeploymentSortableColumnKey,
-  isStatefulSetSortableColumnKey,
-  isIngressSortableColumnKey,
-  isServiceSortableColumnKey,
   buildStatefulSetSortStats,
   type ResourceListSortState,
   type PodSortKey,
@@ -103,24 +129,17 @@ import {
   type EventSortKey,
   type EventSortRow,
 } from "../utils/resourceListSort";
+import { deriveIngressListSummary, ingressMatchesNameOrHostFilter } from "../utils/ingressTable";
 import {
-  deriveIngressListSummary,
-  ingressMatchesNameOrHostFilter,
-} from "../utils/ingressTable";
-import {
-  buildIngressTroubleshoot,
+  type IngressPodFilter,
+  podsMatchingSelector,
+  diagnoseIngress,
+  indexIngressServices,
+  indexPodSelectors,
   buildIngressTroubleshootFromDescribeView,
 } from "../utils/ingressTroubleshoot";
-import { buildServiceListDiagnostics, formatEndpointColumnSummary } from "../utils/serviceTroubleshoot";
-import {
-  deriveServiceEndpointExpandRows,
-  deriveServicePortExpandRows,
-  formatServiceClusterIP,
-  formatServicePortsSummary,
-  formatServiceSelectorSummary,
-  serviceMatchesNameFilter,
-  type ServiceListRow,
-} from "../utils/serviceTable";
+import { buildServiceListDiagnostics } from "../utils/serviceTroubleshoot";
+import { serviceMatchesNameFilter, type ServiceListRow } from "../utils/serviceTable";
 import {
   pvcMatchesNameFilter,
   derivePvcStatusSummary,
@@ -136,8 +155,9 @@ import {
   configMapMatchesFilter,
   configMapRiskRank,
   deriveConfigMapReferences,
+  indexConfigMapReferences,
+  summarizeConfigMapReferences,
   deriveConfigMapRisks,
-  formatConfigMapReferenceSummary,
   summarizeConfigMapSize,
   type ConfigMapListRow,
   type ConfigMapReferenceSummary,
@@ -156,26 +176,12 @@ import {
   type NodeListRow,
 } from "../utils/nodeTable";
 import { eventMatchesFilter } from "../utils/eventTable";
-import {
-  podsOwnedByStatefulSet,
-  ordinalFromStsPodName,
-  formatOrdinalSummary,
-  aggregatePodHealthLabel,
-  podReadyColumn,
-  sortStsPodsTroubleshootFirst,
-  findSmallestOrdinalAbnormalPod,
-  stsTroubleshootSummaryLine,
-  podPersistentVolumeClaimNames,
-  isPodHealthAbnormal,
-  isHighRestartInStsGroup,
-} from "../utils/statefulsetPods";
-import { getPodStatusInfo } from "../utils/podTableStatus";
+import { indexStatefulSetPods } from "../utils/statefulsetPods";
+import { QuickStart } from "../components/QuickStart";
 import { ClearableSearchInput } from "../components/ClearableSearchInput";
-import { PodHealthPill, PodListStatusPill } from "../components/PodStatusPills";
 import {
   WL_SEARCHABLE_DROPDOWN_INPUT_STYLE,
   WL_SEARCHABLE_DROPDOWN_SEARCH_MARGIN_STYLE,
-  WL_SEARCHABLE_DROPDOWN_SCROLL_STYLE,
   WL_SEARCHABLE_DROPDOWN_SCROLL_PORTAL_STYLE,
   SearchableDropdownTwoColumnRow,
   clusterOptionColumns,
@@ -183,7 +189,6 @@ import {
 } from "../components/SearchableDropdownPrimitives";
 import { DropdownMenuPortal } from "../components/DropdownMenuPortal";
 import { SearchableDropdownPanelPortal } from "../components/SearchableDropdownPanelPortal";
-import { DescribeEventsSection } from "../components/describe/DescribeEventsSection";
 import { DeploymentDescribeContent } from "../components/describe/DeploymentDescribeContent";
 import { StatefulSetDescribeContent } from "../components/describe/StatefulSetDescribeContent";
 import { IngressDescribeContent } from "../components/describe/IngressDescribeContent";
@@ -194,34 +199,30 @@ import { SecretDescribeContent } from "../components/describe/SecretDescribeCont
 import { NodeDescribeContent } from "../components/describe/NodeDescribeContent";
 import { ServicesListTable } from "../components/ServicesListTable";
 import { PVC_COLUMN_KEYS, PVC_COLUMN_DEFAULTS, PVCListTable } from "../components/PVCListTable";
-import { CONFIGMAP_COLUMN_KEYS, CONFIGMAP_COLUMN_DEFAULTS, ConfigMapsListTable } from "../components/ConfigMapsListTable";
+import {
+  CONFIGMAP_COLUMN_KEYS,
+  CONFIGMAP_COLUMN_DEFAULTS,
+  ConfigMapsListTable,
+} from "../components/ConfigMapsListTable";
 import { SecretsListTable, type SecretListSort } from "../components/SecretsListTable";
 import { NODE_COLUMN_KEYS, NODE_COLUMN_DEFAULTS, NodesListTable } from "../components/NodesListTable";
 import { EVENT_COLUMN_KEYS, EVENT_COLUMN_DEFAULTS, EventsListTable } from "../components/EventsListTable";
 import { EventDescribeContent } from "../components/describe/EventDescribeContent";
+import { panelTabId } from "../utils/panelTabId";
 import { ResourceJumpChip } from "../components/ResourceJumpChip";
-import { ResourceNameWithCopy } from "../components/ResourceNameWithCopy";
 import { AuditReasonDialog, type AuditedActionConfirmRequest } from "../components/AuditReasonDialog";
 import { InputDialog } from "../components/InputDialog";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useResourceListColumnResize } from "../resourceList/useResourceListColumnResize";
 import {
-  INGRESS_RULE_EXPAND_COLUMNS,
   INGRESS_RULE_EXPAND_DEFAULTS,
   INGRESS_RULE_EXPAND_KEYS,
-  STS_POD_EXPAND_COLUMNS,
   STS_POD_EXPAND_DEFAULTS,
   STS_POD_EXPAND_KEYS,
   SECONDARY_EXPAND_MIN_COL_WIDTH,
 } from "../resourceList/secondaryExpandTableConfig";
-import {
-  SecondaryExpandTable,
-  secondaryExpandActionsCellStyle,
-  secondaryExpandBreakAllCellStyle,
-  secondaryExpandDataCellStyle,
-  secondaryExpandTdBase,
-} from "../components/SecondaryExpandTable";
-import { useSortedRowPositionChangeHighlight } from "../hooks/useSortedRowPositionChangeHighlight";
+import { ClockSkewHint, ListAgeProvider } from "../components/ListAge";
+import { ageSortLiveUntil } from "../utils/k8sCreationTimestamp";
 import { useNowTick } from "../hooks/useNowTick";
 import { useSecretsList } from "../hooks/useSecretsList";
 import {
@@ -231,10 +232,9 @@ import {
 } from "../resourceList/watchEventReducer";
 import {
   mergeClusterScopedItemsWithListSnapshot,
-  mergeNamespacedItemsWithListSnapshot,
   mergePodsWithListSnapshot,
 } from "../resourceList/mergeListSnapshot";
-import { formatAgeFromMetadata, readCreationTimestampFromMetadata } from "../utils/k8sCreationTimestamp";
+import { formatAgeFromMetadata } from "../utils/k8sCreationTimestamp";
 import { ResourceAccessDeniedState } from "../components/ResourceAccessDeniedState";
 import { isK8sAccessDeniedError, k8sAccessDeniedSummary } from "../utils/k8sAccessErrors";
 import {
@@ -243,8 +243,6 @@ import {
   setResourceAccessDecision,
 } from "../utils/resourceAccessCache";
 import {
-  CLOCK_SKEW_WARN_THRESHOLD_MS,
-  getClockSkewMs,
   getCurrentServerNow,
   newServerClockSnapshot,
   type ServerClockSnapshot,
@@ -267,175 +265,6 @@ const ALL_NAMESPACES = "";
 
 /** 与 resourceAccessCache / API ResourceKind 对齐，用于 Nodes 权限缓存键 */
 const NODES_RESOURCE_KEY = "nodes";
-
-/** 调试：localStorage `weblens_debug_pod_age=1` 时，每个 uid 在 Pods 表首次渲染打一次 */
-const loggedPodAgeRowByUid = new Set<string>();
-
-const POD_COLUMN_KEYS = [
-  "name",
-  "namespace",
-  "node",
-  "age",
-  "health",
-  "status",
-  "restarts",
-  "containers",
-  "actions",
-] as const;
-const POD_COLUMN_DEFAULTS: Record<(typeof POD_COLUMN_KEYS)[number], number> = {
-  name: 180,
-  namespace: 120,
-  node: 140,
-  age: 90,
-  health: 100,
-  status: 80,
-  restarts: 70,
-  containers: 70,
-  actions: 80,
-};
-
-const MIN_COL_WIDTH = 40;
-
-/** 列表多选主键：namespace/name（与 watch 更新无关，Pod 重建改名后原 key 自然失效） */
-function nsNameRowKey(namespace: string, name: string): string {
-  return `${namespace}/${name}`;
-}
-
-function parseNsNameRowKey(key: string): { namespace: string; name: string } {
-  const i = key.indexOf("/");
-  if (i < 0) return { namespace: "", name: key };
-  return { namespace: key.slice(0, i), name: key.slice(i + 1) };
-}
-
-/** 行首勾选列宽度（不参与列宽拖拽） */
-const LIST_SELECT_COL_WIDTH = 40;
-
-const DEPLOY_COLUMN_KEYS = [
-  "name",
-  "namespace",
-  "pods",
-  "replicas",
-  "age",
-  "conditions",
-  "actions",
-] as const;
-const DEPLOY_COLUMN_DEFAULTS: Record<(typeof DEPLOY_COLUMN_KEYS)[number], number> = {
-  name: 200,
-  namespace: 120,
-  pods: 72,
-  replicas: 96,
-  age: 88,
-  conditions: 240,
-  actions: 84,
-};
-
-function deployColumnMinWidth(key: string): number {
-  const m: Record<string, number> = {
-    name: 100,
-    namespace: 72,
-    pods: 56,
-    replicas: 72,
-    age: 56,
-    conditions: 120,
-    actions: 52,
-  };
-  return m[key] ?? MIN_COL_WIDTH;
-}
-
-const STS_COLUMN_KEYS = [
-  "name",
-  "namespace",
-  "pods",
-  "ready",
-  "ordinals",
-  "age",
-  "health",
-  "actions",
-] as const;
-const STS_COLUMN_DEFAULTS: Record<(typeof STS_COLUMN_KEYS)[number], number> = {
-  name: 200,
-  namespace: 110,
-  pods: 52,
-  ready: 72,
-  ordinals: 80,
-  age: 80,
-  health: 100,
-  actions: 84,
-};
-
-function stsColumnMinWidth(key: string): number {
-  const m: Record<string, number> = {
-    name: 100,
-    namespace: 72,
-    pods: 48,
-    ready: 56,
-    ordinals: 56,
-    age: 56,
-    health: 72,
-    actions: 52,
-  };
-  return m[key] ?? MIN_COL_WIDTH;
-}
-
-const INGRESS_COLUMN_KEYS = [
-  "name",
-  "namespace",
-  "hosts",
-  "paths",
-  "backends",
-  "health",
-  "summary",
-  "age",
-  "actions",
-] as const;
-
-const INGRESS_COLUMN_DEFAULTS: Record<(typeof INGRESS_COLUMN_KEYS)[number], number> = {
-  name: 200,
-  namespace: 100,
-  hosts: 152,
-  paths: 56,
-  backends: 72,
-  health: 88,
-  summary: 200,
-  age: 80,
-  actions: 84,
-};
-
-function ingressColumnMinWidth(key: string): number {
-  const m: Record<string, number> = {
-    name: 120,
-    namespace: 72,
-    hosts: 96,
-    paths: 48,
-    backends: 56,
-    health: 72,
-    summary: 120,
-    age: 56,
-    actions: 52,
-  };
-  return m[key] ?? MIN_COL_WIDTH;
-}
-
-const INGRESS_COLUMN_LABELS: Record<(typeof INGRESS_COLUMN_KEYS)[number], string> = {
-  name: "Name",
-  namespace: "Namespace",
-  hosts: "Hosts",
-  paths: "Rules",
-  backends: "Backends",
-  health: "状态",
-  summary: "异常摘要",
-  age: "存活时间",
-  actions: "操作",
-};
-
-const INGRESS_COLUMN_SORT: Partial<Record<(typeof INGRESS_COLUMN_KEYS)[number], IngressSortKey>> = {
-  name: "name",
-  hosts: "hosts",
-  paths: "paths",
-  backends: "backends",
-  health: "health",
-  age: "age",
-};
 
 const SERVICE_COLUMN_KEYS = [
   "name",
@@ -561,31 +390,6 @@ function eventColumnMinWidth(key: string): number {
   return m[key] ?? MIN_COL_WIDTH;
 }
 
-function mergeDeploymentIntoList(items: K8sItem[], updated: unknown): K8sItem[] {
-  const u = updated as K8sItem;
-  if (!u?.metadata?.name) return items;
-  const key = `${u.metadata.namespace ?? ""}/${u.metadata.name}`;
-  return items.map((it) => {
-    const k = `${it.metadata?.namespace ?? ""}/${it.metadata?.name}`;
-    return k === key ? ({ ...it, ...u } as K8sItem) : it;
-  });
-}
-
-const thStyle: React.CSSProperties = {
-  textAlign: "left",
-  padding: "8px 10px",
-  borderBottom: "1px solid var(--wl-border-table-header)",
-  fontSize: 12,
-  color: "var(--wl-text-table-header)",
-};
-
-
-const tdStyle: React.CSSProperties = {
-  padding: "8px 10px",
-  borderBottom: "1px solid var(--wl-border-table-row)",
-  fontSize: 13,
-};
-
 const clusterComboActionColWidth = 128;
 
 const clusterComboActionThStyle: React.CSSProperties = {
@@ -646,7 +450,7 @@ const clusterComboAliasInputStyle: React.CSSProperties = {
 };
 
 const clusterComboAliasButtonStyle: React.CSSProperties = {
-  padding: "2px 6px",
+  padding: "4px 6px",
   borderRadius: 4,
   border: "1px solid var(--wl-border-subtle)",
   backgroundColor: "var(--wl-bg-elevated)",
@@ -664,46 +468,8 @@ const clusterComboTextEllipsisStyle: React.CSSProperties = {
   whiteSpace: "nowrap",
 };
 
-type K8sItem = { metadata: { name: string; namespace?: string; uid?: string }; [k: string]: unknown };
-
-/** Deployment 列表行（来自 K8s List API 的 item） */
-type DeploymentRow = K8sItem & {
-  metadata: K8sItem["metadata"] & { creationTimestamp?: string };
-  spec?: { replicas?: number };
-  status?: {
-    replicas?: number;
-    readyReplicas?: number;
-    availableReplicas?: number;
-    conditions?: Array<{ type: string; status: string; reason?: string; message?: string }>;
-  };
-};
-
-/** StatefulSet 列表行 */
-type StatefulSetRow = K8sItem & {
-  metadata: K8sItem["metadata"] & { creationTimestamp?: string };
-  spec?: { replicas?: number; serviceName?: string };
-  status?: {
-    replicas?: number;
-    readyReplicas?: number;
-    currentReplicas?: number;
-    updatedReplicas?: number;
-  };
-};
-
-/** Ingress 列表行（spec 形状由 networking.k8s.io/v1 决定，此处保持宽松） */
-type IngressRow = K8sItem & {
-  metadata: K8sItem["metadata"] & { creationTimestamp?: string };
-  spec?: Record<string, unknown>;
-};
-
-/** 排序位移追踪 / 高亮用行 id（与表格行 key 策略一致） */
-function podTableSortRowId(p: Pod): string {
-  return p.metadata.uid;
-}
-
-function deploymentTableSortRowId(row: K8sItem): string {
-  const m = row.metadata;
-  return (m.uid as string) || `${m.namespace ?? ""}/${m.name}`;
+function sortActions<T extends { key: string }>(value: T | null, set: (value: T | null) => void) {
+  return { key: value?.key, active: !!value, reset: () => set(null), restore: () => set(value) };
 }
 
 function serviceTableSortRowId(row: K8sItem): string {
@@ -711,92 +477,33 @@ function serviceTableSortRowId(row: K8sItem): string {
   return (m.uid as string) || `${m.namespace ?? ""}/${m.name}`;
 }
 
-function deploymentPodsColumn(d: DeploymentRow): string {
-  const desired = typeof d.spec?.replicas === "number" ? d.spec!.replicas! : 0;
-  const ready = typeof d.status?.readyReplicas === "number" ? d.status!.readyReplicas! : 0;
-  return `${ready}/${desired}`;
-}
-
-/** Replicas 列：当前副本数 / 期望副本数 */
-function deploymentReplicasColumn(d: DeploymentRow): string {
-  const desired = d.spec?.replicas;
-  const current = d.status?.replicas;
-  if (typeof desired === "number") {
-    return `${typeof current === "number" ? current : 0} / ${desired}`;
-  }
-  return typeof current === "number" ? `${current}` : "-";
-}
-
-const DeploymentConditionsCell: React.FC<{ d: DeploymentRow }> = ({ d }) => {
-  const conditions = d.status?.conditions ?? [];
-  if (!conditions.length) {
-    return <span style={{ color: "var(--wl-text-muted)" }}>-</span>;
-  }
-  const priority = (t: string) => {
-    if (t === "Available") return 0;
-    if (t === "Progressing") return 1;
-    if (t === "ReplicaFailure") return 2;
-    return 10;
-  };
-  const sorted = [...conditions].sort((a, b) => priority(a.type) - priority(b.type));
-  return (
-    <div style={{ display: "flex", flexWrap: "wrap", gap: 4, alignItems: "center" }}>
-      {sorted.map((c) => {
-        const ok = c.status === "True";
-        const failType = c.type === "ReplicaFailure";
-        let bg = "var(--wl-pill-success-bg)";
-        let border = "var(--wl-pill-success-border)";
-        let color = "var(--wl-pill-success-text)";
-        if (failType || !ok) {
-          bg = "var(--wl-pill-danger-bg)";
-          border = "var(--wl-pill-danger-border)";
-          color = "var(--wl-pill-danger-text)";
-        } else if (c.type === "Progressing") {
-          bg = "var(--wl-pill-info-bg)";
-          border = "var(--wl-pill-info-border)";
-          color = "var(--wl-pill-info-text)";
-        }
-        return (
-          <span
-            key={`${c.type}-${c.status}`}
-            title={[c.reason, c.message].filter(Boolean).join(" — ") || undefined}
-            style={{
-              padding: "2px 6px",
-              borderRadius: 4,
-              fontSize: 10,
-              fontWeight: 600,
-              backgroundColor: bg,
-              border: `1px solid ${border}`,
-              color,
-              maxWidth: 140,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {c.type}
-            {!ok ? ` · ${c.status}` : ""}
-          </span>
-        );
-      })}
-    </div>
-  );
-};
+const PodsListTable = React.lazy(() => import("../components/PodsListTable").then(m => ({ default: m.PodsListTable })));
+const DeploymentsListTable = React.lazy(() => import("../components/DeploymentsListTable").then(m => ({ default: m.DeploymentsListTable })));
+const StatefulSetsListTable = React.lazy(() => import("../components/StatefulSetsListTable").then(m => ({ default: m.StatefulSetsListTable })));
+const IngressesListTable = React.lazy(() => import("../components/IngressesListTable").then(m => ({ default: m.IngressesListTable })));
+const AdminAccessModal = React.lazy(() => import("../auth/AdminAccessModal").then(m => ({ default: m.AdminAccessModal })));
 
 export const App: React.FC = () => {
   const { auth } = useAuth();
   const isAdmin = auth?.user.role === "admin";
   const [clusters, setClusters] = useState<ClusterSummary[]>([]);
-  /** 集群下拉当前选中的集群（待应用） */
+  /** 当前命名空间列表所属集群 */
   const [activeClusterId, setActiveClusterId] = useState<string | null>(null);
   /** 实际用于加载数据的集群（点击「应用」后才生效） */
   const [effectiveClusterId, setEffectiveClusterId] = useState<string | null>(null);
   const [namespaces, setNamespaces] = useState<string[]>([]);
-  /** 命名空间下拉当前选中的命名空间（待应用） */
+  /** 命名空间列表当前选择 */
   const [activeNamespace, setActiveNamespace] = useState<string>(ALL_NAMESPACES);
   /** 实际用于加载数据的命名空间（点击「应用」后才生效） */
   const [effectiveNamespace, setEffectiveNamespace] = useState<string>(ALL_NAMESPACES);
-  const [currentView, setCurrentView] = useState<ResourceKind>("events");
+  const [error, setError] = useState<string | null>(null);
+  const {
+    currentView, setCurrentView, podFilter, setPodFilter, nameFilter, setNameFilter,
+    expandedIngressKeys, setExpandedIngressKeys, expandedServiceKeys, setExpandedServiceKeys,
+    expandedStatefulSetKeys, setExpandedStatefulSetKeys, ingressMenuOpenKey, setIngressMenuOpenKey,
+    serviceMenuOpenKey, setServiceMenuOpenKey, describeTarget, setDescribeTarget,
+    exactTarget, setExactTarget, listPane, restoreScroll, trail, setTrail, changeView, returnTo,
+  } = useResourceNavigation(setError);
   const [pods, setPods] = useState<Pod[]>([]);
   const [resourceItems, setResourceItems] = useState<K8sItem[]>([]);
   /** Deployments 专用列表（与其它通用 resourceItems 隔离，便于 Pods ⇄ Deployments 切换时缓存） */
@@ -810,7 +517,13 @@ export const App: React.FC = () => {
   const [serviceEndpointItems, setServiceEndpointItems] = useState<K8sItem[]>([]);
   /** Ingress 排障：同作用域 Service 列表（仅 Ingress 视图拉取 + watch，与通用 resourceItems 隔离） */
   const [ingressAuxServices, setIngressAuxServices] = useState<K8sItem[]>([]);
-  const ingressAuxWatchCancelRef = useRef<(() => void) | null>(null);
+  const [ingressServiceIssue, setIngressServiceIssue] = useState("加载中");
+  const [podListIssue, setPodListIssue] = useState("加载中");
+  const [operations, setOperations] = useState<Operation[]>([]);
+  const [connection, setConnection] = useState("连接中");
+  const [lastSync, setLastSync] = useState<number>();
+  const [snapshotIssue, setSnapshotIssue] = useState("");
+  const [podWatchIssue, setPodWatchIssue] = useState("");
   const endpointsWatchCancelRef = useRef<(() => void) | null>(null);
   const [resourceLoading, setResourceLoading] = useState(false);
   const [deploymentLoading, setDeploymentLoading] = useState(false);
@@ -831,16 +544,12 @@ export const App: React.FC = () => {
   const [applyingSelection, setApplyingSelection] = useState(false);
   /** 顶部全局提示（复制成功 / 测试结果 / 作用域操作等） */
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  /** 底部面板：Shell/Logs 多标签 */
-  const [panelTabs, setPanelTabs] = useState<PanelTab[]>([]);
-  const [activePanelTabId, setActivePanelTabId] = useState<string | null>(null);
-  const [panelHeightRatio, setPanelHeightRatio] = useState(0.4);
-  const [panelMinimized, setPanelMinimized] = useState(false);
-  /** 三点菜单子菜单：当前展开的是 Shell 还是 Logs */
-  const [podMenuSubmenu, setPodMenuSubmenu] = useState<"shell" | "logs" | null>(null);
+  const {
+    panelTabs, activePanelTabId, panelHeightRatio, setPanelHeightRatio, panelMinimized, setPanelMinimized,
+    openTab, activatePanelTab, closePanelTab, closeAllTabs,
+  } = useWorkspaceTabs();
   const [reloading, setReloading] = useState(false);
   const [namespacesLoading, setNamespacesLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   /** 无命名空间列表且无默认命名空间时，用户可手动输入命名空间 */
   const [manualNamespaceInput, setManualNamespaceInput] = useState("");
   /** 平台配置弹窗 */
@@ -849,6 +558,7 @@ export const App: React.FC = () => {
   const [configKubeconfigDir, setConfigKubeconfigDir] = useState("");
   const [configError, setConfigError] = useState<string | null>(null);
   const [configSaving, setConfigSaving] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [platformMenuOpen, setPlatformMenuOpen] = useState(false);
   const [platformGearSpinning, setPlatformGearSpinning] = useState(false);
   const [accessMenuOpen, setAccessMenuOpen] = useState(false);
@@ -857,7 +567,7 @@ export const App: React.FC = () => {
   const [accessModalTab, setAccessModalTab] = useState<"users" | "grants" | "groups" | "audit">("users");
   /** 集群作用域预设（cluster + namespace） */
   const [clusterCombos, setClusterCombos] = useState<ClusterCombo[]>([]);
-  const [clusterCombosLoading, setClusterCombosLoading] = useState(false);
+  const [configLoading, setConfigLoading] = useState(false);
   const [comboClusterId, setComboClusterId] = useState<string>("");
   const [comboNamespace, setComboNamespace] = useState("");
   const [comboSearchKeyword, setComboSearchKeyword] = useState("");
@@ -878,8 +588,6 @@ export const App: React.FC = () => {
   const deploymentMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const statefulsetMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const ingressMenuTriggerRef = useRef<HTMLButtonElement>(null);
-  /** 作用域选择：当前选中（待应用）与已应用 */
-  const [activeComboId, setActiveComboId] = useState<string | null>(null);
   const [effectiveComboId, setEffectiveComboId] = useState<string | null>(null);
   const effectiveScopeAccessRole = scopeAccessRole(auth, effectiveComboId);
   const canResourceWrite = canInScope(auth, effectiveComboId, "resource.write");
@@ -904,7 +612,9 @@ export const App: React.FC = () => {
   const [eventsListNonce, setEventsListNonce] = useState(0);
   const [nodesListNonce, setNodesListNonce] = useState(0);
   /** Deployment / StatefulSet Scale 弹窗 */
+  const [confirmZero, setConfirmZero] = useState(false);
   const [deployScaleModal, setDeployScaleModal] = useState<{
+    clusterId: string;
     namespace: string;
     name: string;
     current: number;
@@ -921,17 +631,19 @@ export const App: React.FC = () => {
   const deployTableHeaderSelectRef = useRef<HTMLInputElement>(null);
   const [batchScaleKeys, setBatchScaleKeys] = useState<string[]>([]);
   const [batchConfirm, setBatchConfirm] = useState<(BatchAction & {
+    failure?: string;
     clusterId: string;
     auditReason: string;
   }) | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
   /** 单行/单次危险操作统一确认（替代 window.confirm） */
   const [actionConfirm, setActionConfirm] = useState<{
+    clusterId: string;
     title: string;
     description?: string;
     items: string[];
     variant: "danger" | "primary";
-    onConfirm: () => Promise<void>;
+    onConfirm: (reason: string) => Promise<void>;
   } | null>(null);
   const [auditReasonRequest, setAuditReasonRequest] = useState<{
     actionLabel: string;
@@ -950,17 +662,9 @@ export const App: React.FC = () => {
   }, []);
 
   const openAuditedActionConfirm = useCallback((request: AuditedActionConfirmRequest) => {
-    requestAuditReason(
-      request.variant === "danger" ? "删除" : "重启",
-      request.items,
-      (auditReason) => {
-        setActionConfirm({
-          ...request,
-          onConfirm: () => request.onConfirm(auditReason),
-        });
-      },
-    );
-  }, [requestAuditReason]);
+    if (!effectiveClusterId) return;
+    setActionConfirm({ ...request, clusterId: effectiveClusterId });
+  }, [effectiveClusterId]);
 
   const openAuditedBatchConfirm = useCallback((request: BatchAction) => {
     if (!effectiveClusterId || !canResourceWrite || request.keys.length === 0) return;
@@ -981,7 +685,6 @@ export const App: React.FC = () => {
 
   const openForceDelete = (targets: Pod[]) => {
     setPodMenuOpenKey(null);
-    setPodMenuSubmenu(null);
     const podUids = Object.fromEntries(targets.map(({ metadata }) => [
       nsNameRowKey(metadata.namespace, metadata.name),
       metadata.uid,
@@ -992,20 +695,14 @@ export const App: React.FC = () => {
   const [deploymentRowBusyKey, setDeploymentRowBusyKey] = useState<string | null>(null);
   const [statefulsetRowBusyKey, setStatefulsetRowBusyKey] = useState<string | null>(null);
   const [ingressRowBusyKey, setIngressRowBusyKey] = useState<string | null>(null);
-  const [ingressMenuOpenKey, setIngressMenuOpenKey] = useState<string | null>(null);
-  const [expandedIngressKeys, setExpandedIngressKeys] = useState<Set<string>>(() => new Set());
   const [serviceRowBusyKey, setServiceRowBusyKey] = useState<string | null>(null);
   const [pvcRowBusyKey, setPvcRowBusyKey] = useState<string | null>(null);
   const [configMapRowBusyKey, setConfigMapRowBusyKey] = useState<string | null>(null);
   const [nodeMenuOpenKey, setNodeMenuOpenKey] = useState<string | null>(null);
   const [nodeRowBusyKey, setNodeRowBusyKey] = useState<string | null>(null);
-  const [serviceMenuOpenKey, setServiceMenuOpenKey] = useState<string | null>(null);
   const [pvcMenuOpenKey, setPvcMenuOpenKey] = useState<string | null>(null);
   const [configMapMenuOpenKey, setConfigMapMenuOpenKey] = useState<string | null>(null);
-  const [expandedServiceKeys, setExpandedServiceKeys] = useState<Set<string>>(() => new Set());
-  const [expandedStatefulSetKeys, setExpandedStatefulSetKeys] = useState<Set<string>>(() => new Set());
   /** 列表区按 Name 关键字搜索（Pods / Deployments / Ingresses 等共用） */
-  const [nameFilter, setNameFilter] = useState("");
   /** 列表单列排序：按视图分别记忆，仅「刷新列表」清空 */
   const [podsListSort, setPodsListSort] = useState<ResourceListSortState<PodSortKey>>(null);
   const [deploymentsListSort, setDeploymentsListSort] = useState<ResourceListSortState<DeploymentSortKey>>(null);
@@ -1118,7 +815,7 @@ export const App: React.FC = () => {
   });
   /** 用户手动输入并点击「应用」的命名空间，避免 namespaces 接口返回后覆盖导致列表消失 */
   const manualNamespaceRef = useRef<{ clusterId: string; namespace: string } | null>(null);
-  /** 当前选中的 cluster/namespace，用于 loadPods 返回时丢弃过期响应 */
+  /** 当前选中的 cluster/namespace，用于异步请求返回时丢弃过期响应 */
   const activeClusterNsRef = useRef<{ clusterId: string | null; namespace: string }>({
     clusterId: null,
     namespace: ALL_NAMESPACES,
@@ -1133,13 +830,6 @@ export const App: React.FC = () => {
   const resourceWatchCancelRef = useRef<(() => void) | null>(null);
   /** 已应用作用域下最近一次成功 HTTP 列表拉取（用于 Pods / Deployments 切换时跳过重复请求） */
   const lastPodsListFetchRef = useRef<{ scope: string; nonce: number } | null>(null);
-  const lastDeploymentsListFetchRef = useRef<{ scope: string; nonce: number } | null>(null);
-  const lastStatefulsetsListFetchRef = useRef<{ scope: string; nonce: number } | null>(null);
-  const lastIngressesListFetchRef = useRef<{ scope: string; nonce: number } | null>(null);
-  const lastServicesListFetchRef = useRef<{ scope: string; nonce: number } | null>(null);
-  const lastPvcsListFetchRef = useRef<{ scope: string; nonce: number } | null>(null);
-  const lastConfigMapsListFetchRef = useRef<{ scope: string; nonce: number } | null>(null);
-  const lastEventsListFetchRef = useRef<{ scope: string; nonce: number } | null>(null);
   const lastNodesListFetchRef = useRef<{ scope: string; nonce: number } | null>(null);
   /** 「刷新列表」点击后用于在 HTTP 完成时显示成功/失败 toast，避免与普通列表加载混淆 */
   const podsManualRefreshToastRef = useRef(false);
@@ -1153,31 +843,13 @@ export const App: React.FC = () => {
   const nodesManualRefreshToastRef = useRef(false);
   /** watch 断线重连 / 可见性恢复时 list 合并补齐的节流（毫秒时间戳） */
   const lastPodsWatchGapFillAtRef = useRef(0);
-  const lastDeploymentsWatchGapFillAtRef = useRef(0);
-  const lastStsWatchGapFillAtRef = useRef(0);
-  const lastIngressWatchGapFillAtRef = useRef(0);
-  const lastPvcsWatchGapFillAtRef = useRef(0);
-  const lastConfigMapsWatchGapFillAtRef = useRef(0);
-  const lastEventsWatchGapFillAtRef = useRef(0);
   const lastNodesWatchGapFillAtRef = useRef(0);
-  const lastServicesWatchGapFillAtRef = useRef(0);
   const prevPageVisibleForGapFillRef = useRef(
     typeof document === "undefined" ? true : document.visibilityState === "visible",
   );
   const currentViewRef = useRef<ResourceKind>("events");
   /** 左侧边栏是否收起 */
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  /** Describe 右侧弹层：Pod 或 Deployment */
-  const [describeTarget, setDescribeTarget] = useState<
-    | {
-        kind: "pod" | "deployment" | "statefulset" | "ingress" | "service" | "pvc" | "configmap" | "secret" | "node";
-        clusterId: string;
-        namespace: string;
-        name: string;
-      }
-    | { kind: "event"; clusterId: string; row: EventSortRow }
-    | null
-  >(null);
   const [describePodData, setDescribePodData] = useState<PodDescribe | null>(null);
   const [describeDeploymentData, setDescribeDeploymentData] = useState<DeploymentDescribe | null>(null);
   const [describeStatefulSetData, setDescribeStatefulSetData] = useState<StatefulSetDescribe | null>(null);
@@ -1228,20 +900,22 @@ export const App: React.FC = () => {
       currentView === "nodes" ||
       describeTarget !== null);
 
-  const clientNowTick = useNowTick(1000, listAgeTickActive);
-  const listAgeNow = useMemo(
-    () => getCurrentServerNow(serverClockSnapshot, clientNowTick),
-    [serverClockSnapshot, clientNowTick],
-  );
-  const serverClockSkewMs = useMemo(() => Math.round(getClockSkewMs(listAgeNow)), [listAgeNow]);
-  const showServerClockSkewHint = Math.abs(serverClockSkewMs) > CLOCK_SKEW_WARN_THRESHOLD_MS;
-
   useEffect(() => {
+    restoreScroll.current = null;
+    setOperations([]);
+    setTrail([]);
+    setExactTarget(null);
+    setNameFilter("");
     loggedPodAgeRowByUid.clear();
     setSelectedPodKeys(new Set());
     setSelectedDeploymentKeys(new Set());
     setSelectedConfigMapKeys(new Set());
+    setPodFilter(null);
     setBatchScaleKeys([]);
+    setAuditReasonRequest(null);
+    setBatchConfirm(null);
+    setActionConfirm(null);
+    setDeployScaleModal(null);
   }, [listScopeKey]);
 
   useEffect(() => {
@@ -1286,14 +960,39 @@ export const App: React.FC = () => {
     if (!configModalOpen) {
       setConfigClusterPickOpen(false);
       setConfigClusterSearchKeyword("");
+      return;
     }
-  }, [configModalOpen]);
+    let current = true;
+    setConfigLoading(true);
+    setConfigError(null);
+    const load = configActiveTab === "combos"
+      ? fetchClusterCombos().then(items => { if (current) setClusterCombos(items); })
+      : fetchConfig().then(config => { if (current) setConfigKubeconfigDir(config.kubeconfigDir); });
+    load.catch(error => {
+      if (current) setConfigError(error?.response?.data?.error ?? error?.message ?? "加载平台配置失败");
+    }).finally(() => {
+      if (current) setConfigLoading(false);
+    });
+    return () => { current = false; };
+  }, [configModalOpen, configActiveTab]);
 
-  useEffect(() => {
-    if (configActiveTab !== "combos") {
-      setConfigClusterPickOpen(false);
+  const saveComboAlias = async (id: string, alias: string) => {
+    setConfigError(null);
+    setConfigSaving(true);
+    try {
+      setClusterCombos(await updateClusterComboAlias(id, alias));
+      setComboAliasDrafts(prev => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setToastMessage(alias ? "别名已保存" : "别名已清除");
+    } catch (error: any) {
+      setConfigError(error?.response?.data?.error ?? error?.message ?? "更新别名失败");
+    } finally {
+      setConfigSaving(false);
     }
-  }, [configActiveTab]);
+  };
 
   const configClusterPickFiltered = useMemo(() => {
     const k = configClusterSearchKeyword.trim().toLowerCase();
@@ -1304,8 +1003,8 @@ export const App: React.FC = () => {
     });
   }, [clusters, configClusterSearchKeyword]);
 
-  const clusterComboDropdownFiltered = useMemo(() => {
-    const k = clusterSearchKeyword.trim().toLowerCase();
+  const filterCombos = useCallback((keyword: string) => {
+    const k = keyword.trim().toLowerCase();
     return clusterCombos.filter((combo) => {
       if (!k) return true;
       const cluster = clusters.find((c) => c.id === combo.clusterId);
@@ -1315,7 +1014,30 @@ export const App: React.FC = () => {
         .toLowerCase();
       return text.includes(k);
     });
-  }, [clusterCombos, clusters, clusterSearchKeyword]);
+  }, [clusterCombos, clusters]);
+  const clusterComboDropdownFiltered = useMemo(() => filterCombos(clusterSearchKeyword), [filterCombos, clusterSearchKeyword]);
+  const configCombos = useMemo(() => filterCombos(comboSearchKeyword), [filterCombos, comboSearchKeyword]);
+
+  // 切换作用域时清除原列表，避免新请求完成前用旧行发起操作。底栏保留各自的目标。
+  const clearScopeData = useCallback(() => {
+    setPods([]);
+    setResourceItems([]);
+    setDeploymentItems([]);
+    setStatefulsetItems([]);
+    setIngressItems([]);
+    setServiceItems([]);
+    setPvcItems([]);
+    setConfigMapItems([]);
+    setEventItems([]);
+    setDescribeTarget(null);
+    setServiceEndpointItems([]);
+    setExpandedIngressKeys(new Set());
+    setExpandedServiceKeys(new Set());
+    setExpandedStatefulSetKeys(new Set());
+    setNodeItems([]);
+    setIngressAuxServices([]);
+    setPodListIssue("加载中");
+  }, []);
 
   const noAuthorizedScopes = auth?.user.role === "user" && (auth.scopes || []).length === 0;
 
@@ -1327,79 +1049,20 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (auth?.user.role !== "user") return;
     const allowed = new Set((auth.scopes || []).map((scope) => scope.id));
-    if (activeComboId && !allowed.has(activeComboId)) {
-      setActiveComboId(null);
-    }
     if (effectiveComboId && !allowed.has(effectiveComboId)) {
       setEffectiveComboId(null);
       setEffectiveClusterId(null);
       setEffectiveNamespace(ALL_NAMESPACES);
       setActiveClusterId(null);
       setActiveNamespace(ALL_NAMESPACES);
-      setPods([]);
-      setResourceItems([]);
-      setDeploymentItems([]);
-      setStatefulsetItems([]);
-      setIngressItems([]);
-      setServiceItems([]);
-      setPvcItems([]);
-      setConfigMapItems([]);
-      setEventItems([]);
-      setDescribeTarget(null);
+      clearScopeData();
       setToastMessage("当前作用域授权已变更，请重新选择");
     }
-  }, [activeComboId, auth?.user.role, auth?.scopes, effectiveComboId]);
-
-  useEffect(() => {
-    if (!auth || auth.user.role !== "user") return;
-    const scopes = auth.scopes || [];
-    setPanelTabs((current) => {
-      let changed = false;
-      const next = current.flatMap((tab) => {
-        const scope = scopes.find(
-          (item) => item.clusterId === tab.clusterId && item.namespace === tab.namespace,
-        );
-        if (!scope) {
-          changed = true;
-          return [];
-        }
-        if (tab.type === "shell" && !canInScope(auth, scope.id, "pod.exec")) {
-          changed = true;
-          return [];
-        }
-        if ((tab.type === "config-editor" || tab.type === "secret-editor") && !canInScope(auth, scope.id, "resource.write")) {
-          changed = true;
-          return [];
-        }
-        if (tab.type === "edit") {
-          const readOnly = !canInScope(auth, scope.id, "resource.write");
-          if (tab.readOnly !== readOnly) {
-            changed = true;
-            return [{ ...tab, readOnly }];
-          }
-        }
-        return [tab];
-      });
-      return changed ? next : current;
-    });
-  }, [auth]);
-
-  useEffect(() => {
-    if (activePanelTabId && !panelTabs.some((tab) => tab.id === activePanelTabId)) {
-      setActivePanelTabId(panelTabs[0]?.id ?? null);
-    }
-  }, [activePanelTabId, panelTabs]);
+  }, [auth?.user.role, auth?.scopes, effectiveComboId, clearScopeData]);
 
   useEffect(() => {
     currentViewRef.current = currentView;
   }, [currentView]);
-
-  /** Ingress 辅助 Service list 异步回调用，避免 describe 关闭后仍用陈旧闭包 */
-  const ingressAuxNeededRef = useRef(false);
-  useEffect(() => {
-    ingressAuxNeededRef.current =
-      currentView === "ingresses" || describeTarget?.kind === "ingress";
-  }, [currentView, describeTarget?.kind]);
 
   /** Services 页 Endpoints watch 用 */
   const serviceEndpointsNeededRef = useRef(false);
@@ -1410,7 +1073,6 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     setPodMenuOpenKey(null);
-    setPodMenuSubmenu(null);
     setDeploymentMenuOpenKey(null);
     setStatefulsetMenuOpenKey(null);
     setIngressMenuOpenKey(null);
@@ -1418,7 +1080,7 @@ export const App: React.FC = () => {
     setPvcMenuOpenKey(null);
     setConfigMapMenuOpenKey(null);
     setNodeMenuOpenKey(null);
-  }, [currentView]);
+  }, [currentView, listScopeKey]);
 
   useEffect(() => {
     if (
@@ -1435,7 +1097,6 @@ export const App: React.FC = () => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setPodMenuOpenKey(null);
-        setPodMenuSubmenu(null);
         setDeploymentMenuOpenKey(null);
         setStatefulsetMenuOpenKey(null);
         setIngressMenuOpenKey(null);
@@ -1458,8 +1119,13 @@ export const App: React.FC = () => {
     nodeMenuOpenKey,
   ]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     activeClusterNsRef.current = { clusterId: effectiveClusterId, namespace: effectiveNamespace };
+  }, [effectiveClusterId, effectiveNamespace]);
+
+  const isCurrentScope = useCallback(() => {
+    const scope = activeClusterNsRef.current;
+    return scope.clusterId === effectiveClusterId && scope.namespace === effectiveNamespace;
   }, [effectiveClusterId, effectiveNamespace]);
 
   // 监听浏览器标签页可见性变化：隐藏时暂停列表轮询，显示时再恢复
@@ -1473,12 +1139,6 @@ export const App: React.FC = () => {
       document.removeEventListener("visibilitychange", handler);
     };
   }, []);
-
-  // 切换集群 / 视图 / 命名空间时，重置 Name 关键字搜索，避免带着上一次的关键字影响新视图
-  useEffect(() => {
-    if (restoringSession) return;
-    setNameFilter("");
-  }, [effectiveClusterId, effectiveNamespace, currentView, restoringSession]);
 
   // 将当前页面会话状态写入 sessionStorage，便于用户切换页面/集群后回到原上下文
   useEffect(() => {
@@ -1544,7 +1204,9 @@ export const App: React.FC = () => {
     });
   }, [describeTarget, restoringSession, usageScopeFields]);
 
+  const describeRevision = useRef(0);
   const refreshDescribe = useCallback(() => {
+    const revision = ++describeRevision.current;
     if (!describeTarget) return;
     if (describeTarget.kind === "event") return;
     setDescribeLoading(true);
@@ -1553,10 +1215,16 @@ export const App: React.FC = () => {
       setDescribePodData(null);
       fetchPodDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
+          if (describeTarget.uid && data.pod.metadata.uid !== describeTarget.uid) {
+            setDescribeError("Pod 实例已变化，请刷新列表重新选择");
+            return;
+          }
           setDescribePodData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1566,15 +1234,21 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else if (describeTarget.kind === "deployment") {
       setDescribeDeploymentData(null);
       fetchDeploymentDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
+          if (describeTarget.uid && data.view.uid && describeTarget.uid !== data.view.uid) {
+            setDescribeError("Deployment 已重建，请刷新列表重新选择");
+            return;
+          }
           setDescribeDeploymentData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1584,15 +1258,17 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else if (describeTarget.kind === "statefulset") {
       setDescribeStatefulSetData(null);
       fetchStatefulSetDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           setDescribeStatefulSetData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1602,15 +1278,17 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else if (describeTarget.kind === "ingress") {
       setDescribeIngressData(null);
       fetchIngressDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           setDescribeIngressData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1620,15 +1298,17 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else if (describeTarget.kind === "service") {
       setDescribeServiceData(null);
       fetchServiceDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           setDescribeServiceData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1638,15 +1318,17 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else if (describeTarget.kind === "node") {
       setDescribeNodeData(null);
       fetchNodeDescribe(describeTarget.clusterId, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           setDescribeNodeData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1656,7 +1338,7 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else if (describeTarget.kind === "secret") {
       secretDescribeRequest.current?.abort();
       const controller = new AbortController();
@@ -1666,9 +1348,11 @@ export const App: React.FC = () => {
       setDescribeSecretPods(undefined);
       fetchSecretDescribe(clusterId, namespace, name, controller.signal)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           if (!controller.signal.aborted) setDescribeSecretData(data);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           if (!controller.signal.aborted) {
             setDescribeError(e?.response?.data?.error ?? "加载 Secret Describe 失败");
           }
@@ -1678,19 +1362,23 @@ export const App: React.FC = () => {
         });
       fetchResourceList<Pod>(clusterId, "pods", namespace, controller.signal)
         .then(({ items }) => {
+          if (revision !== describeRevision.current) return;
           if (!controller.signal.aborted) setDescribeSecretPods(items);
         })
         .catch(() => {
+          if (revision !== describeRevision.current) return;
           if (!controller.signal.aborted) setDescribeSecretPods(null);
         });
     } else if (describeTarget.kind === "configmap") {
       setDescribeConfigMapData(null);
       fetchConfigMapDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           setDescribeConfigMapData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1700,15 +1388,17 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     } else {
       setDescribePvcData(null);
       fetchPvcDescribe(describeTarget.clusterId, describeTarget.namespace, describeTarget.name)
         .then((data) => {
+          if (revision !== describeRevision.current) return;
           setDescribePvcData(data);
           setDescribeError(null);
         })
         .catch((e: any) => {
+          if (revision !== describeRevision.current) return;
           const status = e?.response?.status;
           const backendMsg = e?.response?.data?.error;
           if (status === 404) {
@@ -1718,7 +1408,7 @@ export const App: React.FC = () => {
             setDescribeError(backendMsg ?? e?.message ?? "加载 Describe 失败");
           }
         })
-        .finally(() => setDescribeLoading(false));
+        .finally(() => { if (revision === describeRevision.current) setDescribeLoading(false); });
     }
   }, [describeTarget]);
 
@@ -1745,7 +1435,10 @@ export const App: React.FC = () => {
       return;
     }
     refreshDescribe();
-    return () => secretDescribeRequest.current?.abort();
+    return () => {
+      ++describeRevision.current;
+      secretDescribeRequest.current?.abort();
+    };
   }, [describeTarget, refreshDescribe]);
 
   // Pod Describe：拖拽宽度
@@ -1767,7 +1460,7 @@ export const App: React.FC = () => {
     };
   }, [describeDragging]);
 
-  const openPanelTab = (type: "shell" | "logs", pod: Pod, container: string) => {
+  const openPanelTab = (type: "shell" | "logs", pod: Pod, container: string, previous = false) => {
     if (type === "shell" && !canPodExec) {
       setToastMessage("当前作用域角色不允许打开 Shell");
       return;
@@ -1775,26 +1468,20 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     const ns = pod.metadata.namespace;
     const name = pod.metadata.name;
-    const containers = getPodContainerNames(pod);
-    const id = `${type}-${ns}-${name}-${container}`;
-    setPanelTabs((prev) => {
-      const exists = prev.some((t) => t.id === id);
-      if (exists) return prev;
-      const tab: PanelTab = {
-        id,
-        type,
-        clusterId: effectiveClusterId,
-        namespace: ns,
-        pod: name,
-        container,
-        title: `${name} / ${container}`,
-        containers,
-      };
-      return [...prev, tab];
+    const containers = [...new Set([...getPodContainerNames(pod), container])];
+    const id = panelTabId(type, effectiveClusterId, pod.metadata, container);
+    openTab({
+      id,
+      type,
+      clusterId: effectiveClusterId,
+      namespace: ns,
+      pod: name,
+      container,
+      logSource: { previous },
+      title: `${name} / ${container}`,
+      containers,
     });
-    setActivePanelTabId(id);
     setPodMenuOpenKey(null);
-    setPodMenuSubmenu(null);
     trackUsage({
       event: type === "shell" ? "open_shell" : "open_logs",
       resource: "pod",
@@ -1807,26 +1494,19 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     const ns = pod.metadata.namespace;
     const name = pod.metadata.name;
-    const id = `edit-${ns}-${name}`;
-    setPanelTabs((prev) => {
-      const exists = prev.some((t) => t.id === id);
-      if (exists) return prev;
-      const tab: PanelTab = {
-        id,
-        type: "edit",
-        clusterId: effectiveClusterId,
-        namespace: ns,
-        pod: name,
-        container: "",
-        title: name,
-        containers: getPodContainerNames(pod),
-        readOnly: !canResourceWrite,
-      };
-      return [...prev, tab];
+    const id = panelTabId("edit/pod", effectiveClusterId, pod.metadata);
+    openTab({
+      id,
+      type: "edit",
+      clusterId: effectiveClusterId,
+      namespace: ns,
+      pod: name,
+      container: "",
+      title: name,
+      containers: getPodContainerNames(pod),
+      readOnly: !canResourceWrite,
     });
-    setActivePanelTabId(id);
     setPodMenuOpenKey(null);
-    setPodMenuSubmenu(null);
     trackUsage({
       event: "open_yaml_edit",
       resource: "pod",
@@ -1839,25 +1519,19 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     const ns = d.metadata.namespace ?? "";
     const name = d.metadata.name;
-    const id = `edit-deploy-${ns}-${name}`;
-    setPanelTabs((prev) => {
-      const exists = prev.some((t) => t.id === id);
-      if (exists) return prev;
-      const tab: PanelTab = {
-        id,
-        type: "edit",
-        clusterId: effectiveClusterId,
-        namespace: ns,
-        pod: name,
-        container: "",
-        title: `${name} (Deployment)`,
-        containers: [],
-        yamlKind: "deployment",
-        readOnly: !canResourceWrite,
-      };
-      return [...prev, tab];
+    const id = panelTabId("edit/deployment", effectiveClusterId, d.metadata);
+    openTab({
+      id,
+      type: "edit",
+      clusterId: effectiveClusterId,
+      namespace: ns,
+      pod: name,
+      container: "",
+      title: `${name} (Deployment)`,
+      containers: [],
+      yamlKind: "deployment",
+      readOnly: !canResourceWrite,
     });
-    setActivePanelTabId(id);
     setDeploymentMenuOpenKey(null);
     trackUsage({
       event: "open_yaml_edit",
@@ -1867,18 +1541,11 @@ export const App: React.FC = () => {
     });
   };
 
-  const closePanelTab = (id: string) => {
-    setPanelTabs((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      if (activePanelTabId === id) setActivePanelTabId(next[0]?.id ?? null);
-      return next;
-    });
-  };
-
   const openDescribeForPod = (pod: Pod) => {
     if (!effectiveClusterId) return;
     setDescribeTarget({
       kind: "pod",
+      uid: pod.metadata.uid,
       clusterId: effectiveClusterId,
       namespace: pod.metadata.namespace,
       name: pod.metadata.name,
@@ -1889,6 +1556,7 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     setDescribeTarget({
       kind: "deployment",
+      uid: d.metadata.uid,
       clusterId: effectiveClusterId,
       namespace: d.metadata.namespace ?? "",
       name: d.metadata.name,
@@ -1899,6 +1567,7 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     setDescribeTarget({
       kind: "statefulset",
+      uid: s.metadata.uid,
       clusterId: effectiveClusterId,
       namespace: s.metadata.namespace ?? "",
       name: s.metadata.name,
@@ -1909,25 +1578,19 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     const ns = s.metadata.namespace ?? "";
     const name = s.metadata.name;
-    const id = `edit-sts-${ns}-${name}`;
-    setPanelTabs((prev) => {
-      const exists = prev.some((t) => t.id === id);
-      if (exists) return prev;
-      const tab: PanelTab = {
-        id,
-        type: "edit",
-        clusterId: effectiveClusterId,
-        namespace: ns,
-        pod: name,
-        container: "",
-        title: `${name} (StatefulSet)`,
-        containers: [],
-        yamlKind: "statefulset",
-        readOnly: !canResourceWrite,
-      };
-      return [...prev, tab];
+    const id = panelTabId("edit/statefulset", effectiveClusterId, s.metadata);
+    openTab({
+      id,
+      type: "edit",
+      clusterId: effectiveClusterId,
+      namespace: ns,
+      pod: name,
+      container: "",
+      title: `${name} (StatefulSet)`,
+      containers: [],
+      yamlKind: "statefulset",
+      readOnly: !canResourceWrite,
     });
-    setActivePanelTabId(id);
     setStatefulsetMenuOpenKey(null);
     trackUsage({
       event: "open_yaml_edit",
@@ -1951,25 +1614,19 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     const ns = ing.metadata.namespace ?? "";
     const name = ing.metadata.name;
-    const id = `edit-ing-${ns}-${name}`;
-    setPanelTabs((prev) => {
-      const exists = prev.some((t) => t.id === id);
-      if (exists) return prev;
-      const tab: PanelTab = {
-        id,
-        type: "edit",
-        clusterId: effectiveClusterId,
-        namespace: ns,
-        pod: name,
-        container: "",
-        title: `${name} (Ingress)`,
-        containers: [],
-        yamlKind: "ingress",
-        readOnly: !canResourceWrite,
-      };
-      return [...prev, tab];
+    const id = panelTabId("edit/ingress", effectiveClusterId, ing.metadata);
+    openTab({
+      id,
+      type: "edit",
+      clusterId: effectiveClusterId,
+      namespace: ns,
+      pod: name,
+      container: "",
+      title: `${name} (Ingress)`,
+      containers: [],
+      yamlKind: "ingress",
+      readOnly: !canResourceWrite,
     });
-    setActivePanelTabId(id);
     setIngressMenuOpenKey(null);
     trackUsage({
       event: "open_yaml_edit",
@@ -1993,25 +1650,19 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     const ns = svc.metadata?.namespace ?? "";
     const name = svc.metadata?.name ?? "";
-    const id = `edit-svc-${ns}-${name}`;
-    setPanelTabs((prev) => {
-      const exists = prev.some((t) => t.id === id);
-      if (exists) return prev;
-      const tab: PanelTab = {
-        id,
-        type: "edit",
-        clusterId: effectiveClusterId,
-        namespace: ns,
-        pod: name,
-        container: "",
-        title: `${name} (Service)`,
-        containers: [],
-        yamlKind: "service",
-        readOnly: !canResourceWrite,
-      };
-      return [...prev, tab];
+    const id = panelTabId("edit/service", effectiveClusterId, svc.metadata);
+    openTab({
+      id,
+      type: "edit",
+      clusterId: effectiveClusterId,
+      namespace: ns,
+      pod: name,
+      container: "",
+      title: `${name} (Service)`,
+      containers: [],
+      yamlKind: "service",
+      readOnly: !canResourceWrite,
     });
-    setActivePanelTabId(id);
     setServiceMenuOpenKey(null);
     trackUsage({
       event: "open_yaml_edit",
@@ -2035,25 +1686,19 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     const ns = pvc.metadata?.namespace ?? "";
     const name = pvc.metadata?.name ?? "";
-    const id = `edit-pvc-${ns}-${name}`;
-    setPanelTabs((prev) => {
-      const exists = prev.some((t) => t.id === id);
-      if (exists) return prev;
-      const tab: PanelTab = {
-        id,
-        type: "edit",
-        clusterId: effectiveClusterId,
-        namespace: ns,
-        pod: name,
-        container: "",
-        title: `${name} (PVC)`,
-        containers: [],
-        yamlKind: "pvc",
-        readOnly: !canResourceWrite,
-      };
-      return [...prev, tab];
+    const id = panelTabId("edit/pvc", effectiveClusterId, pvc.metadata);
+    openTab({
+      id,
+      type: "edit",
+      clusterId: effectiveClusterId,
+      namespace: ns,
+      pod: name,
+      container: "",
+      title: `${name} (PVC)`,
+      containers: [],
+      yamlKind: "pvc",
+      readOnly: !canResourceWrite,
     });
-    setActivePanelTabId(id);
     setPvcMenuOpenKey(null);
     trackUsage({
       event: "open_yaml_edit",
@@ -2086,23 +1731,18 @@ export const App: React.FC = () => {
   const openSecretTab = ({ metadata }: SecretSummary, type: "secret-yaml" | "secret-editor") => {
     if (!effectiveClusterId || (type === "secret-editor" && !canResourceWrite)) return;
     const { namespace, name, uid } = metadata;
-    const id = `${type}/${effectiveClusterId}/${namespace}/${name}/${uid}`;
-    setPanelTabs((prev) => {
-      if (prev.some((tab) => tab.id === id)) return prev;
-      return [...prev, {
-        id,
-        type,
-        clusterId: effectiveClusterId,
-        namespace,
-        pod: name,
-        container: "",
-        containers: [],
-        title: `${name} · ${type === "secret-yaml" ? "脱敏 YAML" : "更新键值"}`,
-        secretUid: uid,
-      }];
+    const id = panelTabId(type, effectiveClusterId, metadata);
+    openTab({
+      id,
+      type,
+      clusterId: effectiveClusterId,
+      namespace,
+      pod: name,
+      container: "",
+      containers: [],
+      title: `${name} · ${type === "secret-yaml" ? "脱敏 YAML" : "更新键值"}`,
+      secretUid: uid,
     });
-    setActivePanelTabId(id);
-    setPanelMinimized(false);
   };
 
   const confirmDeleteSecret = (secret: SecretSummary) => {
@@ -2131,25 +1771,19 @@ export const App: React.FC = () => {
     if (!effectiveClusterId) return;
     const ns = cm.metadata.namespace ?? "";
     const name = cm.metadata.name;
-    const id = `edit-cm-${ns}-${name}`;
-    setPanelTabs((prev) => {
-      const exists = prev.some((t) => t.id === id);
-      if (exists) return prev;
-      const tab: PanelTab = {
-        id,
-        type: "edit",
-        clusterId: effectiveClusterId,
-        namespace: ns,
-        pod: name,
-        container: "",
-        title: `${name} (ConfigMap)`,
-        containers: [],
-        yamlKind: "configmap",
-        readOnly: !canResourceWrite,
-      };
-      return [...prev, tab];
+    const id = panelTabId("edit/configmap", effectiveClusterId, cm.metadata);
+    openTab({
+      id,
+      type: "edit",
+      clusterId: effectiveClusterId,
+      namespace: ns,
+      pod: name,
+      container: "",
+      title: `${name} (ConfigMap)`,
+      containers: [],
+      yamlKind: "configmap",
+      readOnly: !canResourceWrite,
     });
-    setActivePanelTabId(id);
     setConfigMapMenuOpenKey(null);
     trackUsage({
       event: "open_yaml_edit",
@@ -2167,26 +1801,20 @@ export const App: React.FC = () => {
     }
     const ns = cm.metadata.namespace ?? "";
     const name = cm.metadata.name;
-    const id = `config-editor-${ns}-${name}`;
+    const id = panelTabId("config-editor", effectiveClusterId, cm.metadata);
     const refs = configMapRefsByKey.get(configMapKey(ns, name)) ?? deriveConfigMapReferences(pods, ns, name);
-    setPanelTabs((prev) => {
-      const exists = prev.some((t) => t.id === id);
-      if (exists) return prev;
-      const tab: PanelTab = {
-        id,
-        type: "config-editor",
-        clusterId: effectiveClusterId,
-        namespace: ns,
-        pod: name,
-        container: "",
-        title: `${name} (Config Editor)`,
-        containers: [],
-        configMap: cm,
-        configMapReferences: refs,
-      };
-      return [...prev, tab];
+    openTab({
+      id,
+      type: "config-editor",
+      clusterId: effectiveClusterId,
+      namespace: ns,
+      pod: name,
+      container: "",
+      title: `${name} (Config Editor)`,
+      containers: [],
+      configMap: cm,
+      configMapReferences: refs,
     });
-    setActivePanelTabId(id);
     setConfigMapMenuOpenKey(null);
     trackUsage({
       event: "open_config_editor",
@@ -2230,25 +1858,19 @@ export const App: React.FC = () => {
   const openEditNodeTab = (n: NodeListRow) => {
     if (!effectiveClusterId) return;
     const name = n.metadata?.name ?? "";
-    const id = `edit-node-${name}`;
-    setPanelTabs((prev) => {
-      const exists = prev.some((t) => t.id === id);
-      if (exists) return prev;
-      const tab: PanelTab = {
-        id,
-        type: "edit",
-        clusterId: effectiveClusterId,
-        namespace: "",
-        pod: name,
-        container: "",
-        title: `${name} (Node)`,
-        containers: [],
-        yamlKind: "node",
-        readOnly: !canResourceWrite,
-      };
-      return [...prev, tab];
+    const id = panelTabId("edit/node", effectiveClusterId, n.metadata);
+    openTab({
+      id,
+      type: "edit",
+      clusterId: effectiveClusterId,
+      namespace: "",
+      pod: name,
+      container: "",
+      title: `${name} (Node)`,
+      containers: [],
+      yamlKind: "node",
+      readOnly: !canResourceWrite,
     });
-    setActivePanelTabId(id);
     setNodeMenuOpenKey(null);
     trackUsage({
       event: "open_yaml_edit",
@@ -2258,94 +1880,39 @@ export const App: React.FC = () => {
     });
   };
 
-  /** Ingress 排障联动：跳转 Services / Pods 列表并带关键字（当前集群+命名空间作用域不变） */
-  const jumpIngressToServices = useCallback(
-    (serviceName: string) => {
-      trackUsage({
-        event: "jump_to_resource",
-        resource: "services",
-        target: serviceName,
-        extra: { from: "ingress" },
-        ...usageScopeFields(),
-      });
-      setDescribeTarget(null);
-      setIngressMenuOpenKey(null);
-      setCurrentView("services");
-      queueMicrotask(() => setNameFilter(serviceName));
-    },
-    [usageScopeFields],
-  );
+  // 只保存当前视图的排序和展开状态，返回时使用实时资源列表。
+  const sortByView = {
+    pods: sortActions(podsListSort, setPodsListSort),
+    deployments: sortActions(deploymentsListSort, setDeploymentsListSort),
+    statefulsets: sortActions(statefulsetsListSort, setStatefulsetsListSort),
+    services: sortActions(servicesListSort, setServicesListSort),
+    ingresses: sortActions(ingressesListSort, setIngressesListSort),
+    persistentvolumeclaims: sortActions(pvcsListSort, setPvcsListSort),
+    configmaps: sortActions(configMapsListSort, setConfigMapsListSort),
+    secrets: sortActions(secretsListSort, setSecretsListSort),
+    events: sortActions(eventsListSort, setEventsListSort),
+    nodes: sortActions(nodesListSort, setNodesListSort),
+  };
+  const activeSort = (sortByView as Partial<Record<ResourceKind, ReturnType<typeof sortActions>>>)[currentView];
 
-  const jumpIngressToPods = useCallback(
-    (hint: string) => {
-      trackUsage({
-        event: "jump_to_resource",
-        resource: "pods",
-        target: hint,
-        extra: { from: "ingress" },
-        ...usageScopeFields(),
-      });
-      setDescribeTarget(null);
-      setIngressMenuOpenKey(null);
-      setCurrentView("pods");
-      queueMicrotask(() => setNameFilter(hint));
-    },
-    [usageScopeFields],
-  );
+  function navigate(view: ResourceKind, target: ResourceTarget | null, selector: IngressPodFilter | WorkloadFilter | null = null) {
+    if (target || selector) {
+      trackUsage({ event: "jump_to_resource", resource: view, target: target?.name ?? (selector && "ownerUids" in selector ? selector.name : selector?.serviceName),
+        extra: { from: currentView }, ...usageScopeFields() });
+    }
+    changeView(activeSort?.restore, view, target, selector);
+  }
 
-  const jumpServiceToPods = useCallback(
-    (hint: string) => {
-      trackUsage({
-        event: "jump_to_resource",
-        resource: "pods",
-        target: hint,
-        extra: { from: "service_or_pvc" },
-        ...usageScopeFields(),
-      });
-      setDescribeTarget(null);
-      setServiceMenuOpenKey(null);
-      setCurrentView("pods");
-      queueMicrotask(() => setNameFilter(hint));
-    },
-    [usageScopeFields],
-  );
-
-  const jumpServiceToIngress = useCallback(
-    (ingressName: string) => {
-      trackUsage({
-        event: "jump_to_resource",
-        resource: "ingresses",
-        target: ingressName,
-        extra: { from: "service" },
-        ...usageScopeFields(),
-      });
-      setDescribeTarget(null);
-      setServiceMenuOpenKey(null);
-      setCurrentView("ingresses");
-      queueMicrotask(() => setNameFilter(ingressName));
-    },
-    [usageScopeFields],
-  );
-
-  /** Events 关联对象跳转：由 InvolvedObject.kind 统一解析；隐藏/未知 kind 安全忽略 */
-  const jumpFromEventToResource = useCallback(
-    (involvedKind: string | undefined, nameFilterHint: string) => {
-      const view = resolveInvolvedKindToListView(involvedKind);
-      const hint = nameFilterHint.trim();
-      if (!view || !hint) return;
-      trackUsage({
-        event: "jump_to_resource",
-        resource: view,
-        target: hint,
-        extra: { from: "event", involved_kind: involvedKind ?? "" },
-        ...usageScopeFields(),
-      });
-      setDescribeTarget(null);
-      setCurrentView(view);
-      queueMicrotask(() => setNameFilter(hint));
-    },
-    [usageScopeFields],
-  );
+  const sourceNamespace = describeTarget && describeTarget.kind !== "event"
+    ? describeTarget.namespace : effectiveNamespace;
+  const jumpIngressToServices = (name: string, namespace = sourceNamespace) => navigate("services", { name, namespace });
+  const jumpIngressToPods = (filter: IngressPodFilter) => navigate("pods", null, filter);
+  const jumpServiceToPods = (name: string, namespace = sourceNamespace, uid?: string) => navigate("pods", { name, namespace, uid });
+  const jumpServiceToIngress = (name: string) => navigate("ingresses", { name, namespace: sourceNamespace });
+  const jumpFromEventToResource = (kind: string | undefined, name: string, namespace?: string, uid?: string) => {
+    const view = resolveInvolvedKindToListView(kind);
+    if (view && name) navigate(view, { name, namespace: namespace || effectiveNamespace, uid });
+  };
 
   const openDescribeForEvent = useCallback(
     (row: EventSortRow) => {
@@ -2372,6 +1939,22 @@ export const App: React.FC = () => {
     } finally {
       setReloading(false);
     }
+  };
+
+  const sortAlert = (message: string, sort: () => void) => (
+    <button type="button" className="wl-list-inline-alert" onClick={() => {
+      sort();
+      listPane.current?.scrollTo(0, 0);
+    }}>
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <circle cx="12" cy="12" r="9" /><path d="M12 6v8m0 2v2" />
+      </svg>{message}
+    </button>
+  );
+
+  const openScopeMenu = () => {
+    setClusterDropdownOpen(true);
+    if (!reloading) void reloadClusters();
   };
 
   const copyName = (value: string) => {
@@ -2406,18 +1989,19 @@ export const App: React.FC = () => {
     }
   };
 
-  /** 应用当前选中的作用域预设，内部仍然映射为 effectiveClusterId / effectiveNamespace */
-  const applyClusterAndNamespace = () => {
-    if (!activeComboId) {
-      setError("请先选择一个作用域后再点击「应用」");
-      return;
-    }
-    const combo = clusterCombos.find((c) => c.id === activeComboId);
-    if (!combo) {
-      setError("当前选择的作用域已不存在，请重新选择");
-      return;
-    }
+  const currentScope = clusterCombos.find(combo => combo.id === effectiveComboId);
+  const clusterName = clusters.find(cluster => cluster.id === effectiveClusterId)?.name ?? effectiveClusterId;
+  const scopeLocation = `${clusterName} · ${effectiveNamespace || "所有命名空间"}`;
+  const scopeLabel = !effectiveClusterId ? "请选择作用域"
+    : currentScope?.alias ? `${currentScope.alias}（${scopeLocation}）` : scopeLocation;
+
+  const applyClusterAndNamespace = (combo: ClusterCombo) => {
+    if (!activeClusterId) listPane.current?.scrollTo(0, 0);
+    setClusterDropdownOpen(false);
+    setClusterSearchKeyword("");
+    clusterScopeTriggerRef.current?.focus();
     const nsToApply = combo.namespace || ALL_NAMESPACES;
+    if (combo.clusterId !== effectiveClusterId || nsToApply !== effectiveNamespace) clearScopeData();
     setApplyingSelection(true);
     setEffectiveClusterId(combo.clusterId);
     setEffectiveNamespace(nsToApply);
@@ -2445,10 +2029,38 @@ export const App: React.FC = () => {
     pageVisible,
     syncServerClock,
   );
+  React.useLayoutEffect(() => {
+    setLastSync(undefined);
+    setConnection("连接中");
+    setSnapshotIssue("");
+  }, [listScopeKey, currentView, pageVisible]);
+  const activeLoading = ({
+    pods: podListIssue === "加载中", services: serviceLoading, deployments: deploymentLoading,
+    statefulsets: statefulsetLoading, persistentvolumeclaims: pvcLoading, ingresses: ingressLoading,
+    configmaps: configMapLoading, events: eventLoading, secrets: secretsList.loading, nodes: nodeLoading,
+  } as Partial<Record<ResourceKind, boolean>>)[currentView];
+  const syncState = activeLoading ? "加载中" : !pageVisible ? "已暂停"
+    : currentView === "secrets" ? secretsList.error || secretsList.connection
+    : currentView === "pods" ? podListIssue || connection : snapshotIssue || connection;
+  useEffect(() => {
+    if (syncState === "实时同步") setLastSync(Date.now());
+  }, [syncState, listScopeKey, currentView]);
+  React.useLayoutEffect(() => {
+    if (!restoreScroll.current || !listPane.current || activeLoading || applyingSelection) return;
+    listPane.current.scrollTo(...restoreScroll.current);
+    restoreScroll.current = null;
+  }, [currentView, activeLoading, applyingSelection, trail]);
+  useEffect(() => {
+    setSelectedPodKeys(new Set());
+    setSelectedDeploymentKeys(new Set());
+    setSelectedConfigMapKeys(new Set());
+  }, [currentView, exactTarget, podFilter]);
+
   const filteredSecrets = useMemo(() => {
+    const rows = locate(secretsList.items, exactTarget);
     const term = nameFilter.trim().toLowerCase();
-    return term ? secretsList.items.filter((secret) => secret.metadata.name.toLowerCase().includes(term)) : secretsList.items;
-  }, [secretsList.items, nameFilter]);
+    return term ? rows.filter((secret) => secret.metadata.name.toLowerCase().includes(term)) : rows;
+  }, [exactTarget, secretsList.items, nameFilter]);
 
   useEffect(() => {
     if (currentView === "secrets" && effectiveClusterId && !secretsList.loading) {
@@ -2456,131 +2068,72 @@ export const App: React.FC = () => {
     }
   }, [currentView, effectiveClusterId, secretsList.loading]);
 
-  const loadPods = useCallback(async (clusterId: string, namespace: string) => {
-    const requestedNs = namespace || undefined;
-    const { items, serverTimeMs } = await fetchPods(clusterId, requestedNs);
-    syncServerClock(serverTimeMs);
-    const cur = activeClusterNsRef.current;
-    if (cur.clusterId !== clusterId || (cur.namespace || "") !== (requestedNs ?? "")) {
-      return;
-    }
-    setPods(items);
-    setApplyingSelection(false);
-    setError(null);
-  }, [syncServerClock]);
+  const taskView = (task: Operation) => task.action === "重启" || task.action === "扩缩容" ? "deployments" : "pods";
+  const visibleTasks = operations.filter(task => taskView(task) === currentView);
+  const operationRows = useMemo(() => currentView === "pods" && visibleTasks.length
+    ? pods.map(({ metadata }) => ({ metadata })) : deploymentItems,
+  [currentView, pods, deploymentItems, visibleTasks.length]);
+  function trackOperation(task: Operation | null) {
+    if (!task || !isCurrentScope()) return;
+    setOperations(prev => [task, ...prev.filter(item => item.uid !== task.uid)].slice(0, 50));
+  }
 
-  const confirmBatchAction = useCallback(async () => {
+  async function confirmBatchAction() {
     if (!batchConfirm || !canResourceWrite || batchConfirm.clusterId !== effectiveClusterId) return;
-    const keys = batchConfirm.keys;
-    const kind = batchConfirm.kind;
-    const auditReason = batchConfirm.auditReason;
+    const { keys, kind, auditReason } = batchConfirm;
+    const failed: string[] = [];
+    const succeeded = new Set<string>();
+    let firstError = "";
     setBatchBusy(true);
-    setError(null);
     try {
-      const nsApi = effectiveNamespace || undefined;
-      if (kind === "pods-force-delete" || kind === "deployments-scale") {
-        const failed: string[] = [];
-        let firstError = "";
-        for (const key of keys) {
-          const { namespace, name } = parseNsNameRowKey(key);
-          try {
-            if (kind === "pods-force-delete") {
-              await forceDeletePod(effectiveClusterId, namespace, name, batchConfirm.podUids[key], auditReason);
-            } else {
-              await scaleDeployment(effectiveClusterId, namespace, name, batchConfirm.replicas, auditReason);
-            }
-          } catch (err: any) {
-            failed.push(key);
-            if (!firstError) firstError = `${key}：${err?.response?.data?.error ?? err?.message ?? "操作失败"}`;
+      for (const key of keys) {
+        if (!isCurrentScope()) return;
+        const { namespace, name } = parseNsNameRowKey(key);
+        try {
+          if (kind === "pods-force-delete" || kind === "pods-delete") {
+            const uid = kind === "pods-force-delete" ? batchConfirm.podUids[key]
+              : pods.find(p => p.metadata.name === name && p.metadata.namespace === namespace)?.metadata.uid;
+            if (!uid) throw new Error("原 Pod 已不存在，请刷新");
+            if (kind === "pods-force-delete") await forceDeletePod(effectiveClusterId, namespace, name, uid, auditReason);
+            else await deletePod(effectiveClusterId, namespace, name, auditReason);
+            trackOperation({ uid, namespace, name, action: kind === "pods-force-delete" ? "强制删除" : "删除", started: Date.now() });
+          } else if (kind === "deployments-delete") {
+            await deleteDeployment(effectiveClusterId, namespace, name, auditReason);
+          } else if (kind === "configmaps-delete") {
+            await deleteConfigMap(effectiveClusterId, namespace, name, auditReason);
+          } else {
+            const data = kind === "deployments-scale"
+              ? await scaleDeployment(effectiveClusterId, namespace, name, batchConfirm.replicas, auditReason)
+              : await restartDeployment(effectiveClusterId, namespace, name, auditReason);
+            trackOperation(deploymentOperation(kind === "deployments-scale" ? "扩缩容" : "重启", data));
           }
+          succeeded.add(key);
+        } catch (err: any) {
+          failed.push(key);
+          if (!firstError) firstError = key + "：" + (err?.response?.data?.error ?? err?.message ?? "操作失败");
         }
-        const failedKeys = new Set(failed);
-        const completed = new Set(keys.filter((key) => !failedKeys.has(key)));
-        const setSelection = kind === "pods-force-delete" ? setSelectedPodKeys : setSelectedDeploymentKeys;
-        setSelection((prev) => new Set([...prev].filter((key) => !completed.has(key))));
-        if (failed.length > 0) {
-          setBatchConfirm({ ...batchConfirm, keys: failed });
-          throw new Error(`成功 ${completed.size} 项，失败 ${failed.length} 项。 ${firstError}`);
-        }
-        setBatchConfirm(null);
-        setToastMessage(kind === "pods-force-delete"
-          ? `已强制删除 ${keys.length} 个 Pod`
-          : `已将 ${keys.length} 个 Deployment 缩放至 ${batchConfirm.replicas} 个副本`);
-      } else if (kind === "pods-delete") {
-        for (const key of keys) {
-          const { namespace, name } = parseNsNameRowKey(key);
-          await deletePod(effectiveClusterId, namespace, name, auditReason);
-        }
-        trackUsage({
-          event: "delete_pod",
-          resource: "pod",
-          target: `batch:${keys.length}`,
-          ...usageScopeFields(),
-        });
-        setSelectedPodKeys(new Set());
-        setBatchConfirm(null);
-        setToastMessage(`已删除 ${keys.length} 个 Pod`);
-        // 不调用 loadPods：全表覆盖会与 watch 竞态并抹掉刚 ADDED 的新 Pod；删除增量交给 watch。
-      } else if (kind === "deployments-delete") {
-        for (const key of keys) {
-          const { namespace, name } = parseNsNameRowKey(key);
-          await deleteDeployment(effectiveClusterId, namespace, name, auditReason);
-        }
-        trackUsage({
-          event: "delete_deployment",
-          resource: "deployment",
-          target: `batch:${keys.length}`,
-          ...usageScopeFields(),
-        });
-        setSelectedDeploymentKeys(new Set());
-        setBatchConfirm(null);
-        setToastMessage(`已删除 ${keys.length} 个 Deployment`);
-        setDeploymentItems((prev) =>
-          prev.filter((it) => {
-            const k = nsNameRowKey(it.metadata.namespace ?? "", it.metadata.name);
-            return !keys.includes(k);
-          }),
-        );
-      } else if (kind === "configmaps-delete") {
-        await batchDeleteConfigMaps(effectiveClusterId, keys.map((key) => parseNsNameRowKey(key)), auditReason);
-        trackUsage({
-          event: "delete_configmap",
-          resource: "configmap",
-          target: `batch:${keys.length}`,
-          ...usageScopeFields(),
-        });
-        setSelectedConfigMapKeys(new Set());
-        setBatchConfirm(null);
-        setToastMessage(`已删除 ${keys.length} 个 ConfigMap`);
-        setConfigMapItems((prev) => prev.filter((it) => !keys.includes(configMapKey(it.metadata.namespace ?? "", it.metadata.name))));
-      } else {
-        for (const key of keys) {
-          const { namespace, name } = parseNsNameRowKey(key);
-          await restartDeployment(effectiveClusterId, namespace, name, auditReason);
-        }
-        trackUsage({
-          event: "restart_deployment",
-          resource: "deployment",
-          target: `batch:${keys.length}`,
-          ...usageScopeFields(),
-        });
-        setBatchConfirm(null);
-        setToastMessage(`已触发 ${keys.length} 个 Deployment 重启`);
-        const { items: refreshed, serverTimeMs } = await fetchResourceList<K8sItem>(
-          effectiveClusterId,
-          "deployments",
-          nsApi,
-        );
-        syncServerClock(serverTimeMs);
-        setDeploymentItems(refreshed as K8sItem[]);
       }
-    } catch (e: any) {
-      setToastMessage(e?.response?.data?.error ?? e?.message ?? "批量操作失败");
-      throw e;
+      if (!isCurrentScope()) return;
+      const select = kind.startsWith("pods-") ? setSelectedPodKeys
+        : kind === "configmaps-delete" ? setSelectedConfigMapKeys : setSelectedDeploymentKeys;
+      select(prev => new Set([...prev].filter(key => !succeeded.has(key))));
+      if (kind === "configmaps-delete") setConfigMapsListNonce(n => n + 1);
+      if (kind.startsWith("deployments-")) setDeploymentsListNonce(n => n + 1);
+      const event = ({ "pods-delete": "delete_pod", "deployments-delete": "delete_deployment",
+        "deployments-restart": "restart_deployment", "configmaps-delete": "delete_configmap",
+        "pods-force-delete": null, "deployments-scale": null } as const)[kind];
+      if (event && succeeded.size) trackUsage({ event, resource: kind.split("-")[0].slice(0, -1),
+        target: "batch:" + succeeded.size, ...usageScopeFields() });
+      if (failed.length) {
+        const message = `成功 ${succeeded.size} 项，失败 ${failed.length} 项。仅重试以下失败项。 ${firstError}`;
+        setBatchConfirm({ ...batchConfirm, keys: failed, failure: message });
+        throw new Error(message);
+      }
+      setToastMessage(`已提交 ${keys.length} 项操作`);
     } finally {
       setBatchBusy(false);
     }
-  }, [batchConfirm, canResourceWrite, effectiveClusterId, effectiveNamespace, syncServerClock, usageScopeFields]);
+  }
 
   const loadResourceList = useCallback(async () => {
     if (!effectiveClusterId) return;
@@ -2595,7 +2148,7 @@ export const App: React.FC = () => {
       .catch((err: any) => {
         const status = err?.response?.status;
         const backendMsg = err?.response?.data?.error;
-        if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+        if (status === 404) setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
         else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
         else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
         else setError(err?.message || "加载失败，请稍后重试");
@@ -2608,6 +2161,7 @@ export const App: React.FC = () => {
 
   const WATCH_GAP_FILL_MIN_MS = 2500;
 
+  const podRequestRevision = useRef(0);
   const runPodsWatchGapFill = useCallback(async () => {
     const cid = effectiveClusterId;
     const ns = effectiveNamespace;
@@ -2624,147 +2178,19 @@ export const App: React.FC = () => {
     const t = Date.now();
     if (t - lastPodsWatchGapFillAtRef.current < WATCH_GAP_FILL_MIN_MS) return;
     lastPodsWatchGapFillAtRef.current = t;
+    const revision = ++podRequestRevision.current;
     try {
       const { items, serverTimeMs } = await fetchPods(cid, ns || undefined);
+      if (revision !== podRequestRevision.current) return;
       syncServerClock(serverTimeMs);
       const cur = activeClusterNsRef.current;
       if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
+      setPodListIssue("");
       setPods((prev) => mergePodsWithListSnapshot(prev, items, ns));
-    } catch {
-      /* 静默补齐，避免打断 watch 主链路 */
-    }
-  }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
-
-  const runDeploymentsWatchGapFill = useCallback(async () => {
-    const cid = effectiveClusterId;
-    const ns = effectiveNamespace;
-    if (!cid || !pageVisible || currentViewRef.current !== "deployments") return;
-    const t = Date.now();
-    if (t - lastDeploymentsWatchGapFillAtRef.current < WATCH_GAP_FILL_MIN_MS) return;
-    lastDeploymentsWatchGapFillAtRef.current = t;
-    try {
-      const { items, serverTimeMs } = await fetchResourceList<K8sItem>(cid, "deployments", ns || undefined);
-      syncServerClock(serverTimeMs);
-      const cur = activeClusterNsRef.current;
-      if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
-      if (currentViewRef.current !== "deployments") return;
-      setDeploymentItems((prev) => mergeNamespacedItemsWithListSnapshot(prev, items as K8sItem[], ns));
-    } catch {
-      /* silent */
-    }
-  }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
-
-  const runStatefulsetsWatchGapFill = useCallback(async () => {
-    const cid = effectiveClusterId;
-    const ns = effectiveNamespace;
-    if (!cid || !pageVisible || currentViewRef.current !== "statefulsets") return;
-    const t = Date.now();
-    if (t - lastStsWatchGapFillAtRef.current < WATCH_GAP_FILL_MIN_MS) return;
-    lastStsWatchGapFillAtRef.current = t;
-    try {
-      const { items, serverTimeMs } = await fetchResourceList<K8sItem>(cid, "statefulsets", ns || undefined);
-      syncServerClock(serverTimeMs);
-      const cur = activeClusterNsRef.current;
-      if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
-      if (currentViewRef.current !== "statefulsets") return;
-      setStatefulsetItems((prev) => mergeNamespacedItemsWithListSnapshot(prev, items as K8sItem[], ns));
-    } catch {
-      /* silent */
-    }
-  }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
-
-  const runIngressesWatchGapFill = useCallback(async () => {
-    const cid = effectiveClusterId;
-    const ns = effectiveNamespace;
-    if (!cid || !pageVisible || currentViewRef.current !== "ingresses") return;
-    const t = Date.now();
-    if (t - lastIngressWatchGapFillAtRef.current < WATCH_GAP_FILL_MIN_MS) return;
-    lastIngressWatchGapFillAtRef.current = t;
-    try {
-      const { items, serverTimeMs } = await fetchResourceList<K8sItem>(cid, "ingresses", ns || undefined);
-      syncServerClock(serverTimeMs);
-      const cur = activeClusterNsRef.current;
-      if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
-      if (currentViewRef.current !== "ingresses") return;
-      setIngressItems((prev) => mergeNamespacedItemsWithListSnapshot(prev, items as K8sItem[], ns));
-    } catch {
-      /* silent */
-    }
-  }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
-
-  const runServicesWatchGapFill = useCallback(async () => {
-    const cid = effectiveClusterId;
-    const ns = effectiveNamespace;
-    if (!cid || !pageVisible || currentViewRef.current !== "services") return;
-    const t = Date.now();
-    if (t - lastServicesWatchGapFillAtRef.current < WATCH_GAP_FILL_MIN_MS) return;
-    lastServicesWatchGapFillAtRef.current = t;
-    try {
-      const { items, serverTimeMs } = await fetchResourceList<K8sItem>(cid, "services", ns || undefined);
-      syncServerClock(serverTimeMs);
-      const cur = activeClusterNsRef.current;
-      if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
-      if (currentViewRef.current !== "services") return;
-      setServiceItems((prev) => mergeNamespacedItemsWithListSnapshot(prev, items as K8sItem[], ns));
-    } catch {
-      /* silent */
-    }
-  }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
-
-  const runPvcsWatchGapFill = useCallback(async () => {
-    const cid = effectiveClusterId;
-    const ns = effectiveNamespace;
-    if (!cid || !pageVisible || currentViewRef.current !== "persistentvolumeclaims") return;
-    const t = Date.now();
-    if (t - lastPvcsWatchGapFillAtRef.current < WATCH_GAP_FILL_MIN_MS) return;
-    lastPvcsWatchGapFillAtRef.current = t;
-    try {
-      const { items, serverTimeMs } = await fetchResourceList<K8sItem>(cid, "persistentvolumeclaims", ns || undefined);
-      syncServerClock(serverTimeMs);
-      const cur = activeClusterNsRef.current;
-      if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
-      if (currentViewRef.current !== "persistentvolumeclaims") return;
-      setPvcItems((prev) => mergeNamespacedItemsWithListSnapshot(prev, items as K8sItem[], ns));
-    } catch {
-      /* silent */
-    }
-  }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
-
-  const runConfigMapsWatchGapFill = useCallback(async () => {
-    const cid = effectiveClusterId;
-    const ns = effectiveNamespace;
-    if (!cid || !pageVisible || currentViewRef.current !== "configmaps") return;
-    const t = Date.now();
-    if (t - lastConfigMapsWatchGapFillAtRef.current < WATCH_GAP_FILL_MIN_MS) return;
-    lastConfigMapsWatchGapFillAtRef.current = t;
-    try {
-      const { items, serverTimeMs } = await fetchResourceList<ConfigMap>(cid, "configmaps", ns || undefined);
-      syncServerClock(serverTimeMs);
-      const cur = activeClusterNsRef.current;
-      if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
-      if (currentViewRef.current !== "configmaps") return;
-      setConfigMapItems((prev) => mergeNamespacedItemsWithListSnapshot(prev as unknown as K8sItem[], items as unknown as K8sItem[], ns) as unknown as ConfigMap[]);
-    } catch {
-      /* silent */
-    }
-  }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
-
-  const runEventsWatchGapFill = useCallback(async () => {
-    const cid = effectiveClusterId;
-    const ns = effectiveNamespace;
-    if (!cid || !pageVisible || currentViewRef.current !== "events") return;
-    const t = Date.now();
-    if (t - lastEventsWatchGapFillAtRef.current < WATCH_GAP_FILL_MIN_MS) return;
-    lastEventsWatchGapFillAtRef.current = t;
-    try {
-      const { items, serverTimeMs } = await fetchResourceList<K8sItem>(cid, "events", ns || undefined);
-      syncServerClock(serverTimeMs);
-      const cur = activeClusterNsRef.current;
-      if (cur.clusterId !== cid || (cur.namespace || "") !== (ns || "")) return;
-      if (currentViewRef.current !== "events") return;
-      setEventItems((prev) => mergeNamespacedItemsWithListSnapshot(prev, items as K8sItem[], ns));
-    } catch {
-      /* silent */
+    } catch (err) {
+      if (revision === podRequestRevision.current) {
+        setPodListIssue(isK8sAccessDeniedError(err) ? "暂无访问权限" : "同步失败，请刷新");
+      }
     }
   }, [effectiveClusterId, effectiveNamespace, pageVisible, syncServerClock]);
 
@@ -2806,26 +2232,12 @@ export const App: React.FC = () => {
       currentView === "configmaps" ||
       currentView === "nodes";
     if (needsPodsData) void runPodsWatchGapFill();
-    if (currentView === "deployments") void runDeploymentsWatchGapFill();
-    if (currentView === "statefulsets") void runStatefulsetsWatchGapFill();
-    if (currentView === "ingresses") void runIngressesWatchGapFill();
-    if (currentView === "services") void runServicesWatchGapFill();
-    if (currentView === "persistentvolumeclaims") void runPvcsWatchGapFill();
-    if (currentView === "configmaps") void runConfigMapsWatchGapFill();
-    if (currentView === "events") void runEventsWatchGapFill();
     if (currentView === "nodes") void runNodesWatchGapFill();
   }, [
     pageVisible,
     effectiveClusterId,
     currentView,
     runPodsWatchGapFill,
-    runDeploymentsWatchGapFill,
-    runStatefulsetsWatchGapFill,
-    runIngressesWatchGapFill,
-    runServicesWatchGapFill,
-    runPvcsWatchGapFill,
-    runConfigMapsWatchGapFill,
-    runEventsWatchGapFill,
     runNodesWatchGapFill,
   ]);
 
@@ -2946,7 +2358,7 @@ export const App: React.FC = () => {
       podsWatchCancelRef.current();
       podsWatchCancelRef.current = null;
     }
-    // 仅在纯 Pods 视图下清理 resourceWatch：避免切断 Deployments / StatefulSets 正在使用的同 ref watch
+    // 常规命名空间列表独立清理，保留 Nodes 和通用列表的兼容订阅。
     if (needsPodsData && resourceWatchCancelRef.current && currentView === "pods") {
       resourceWatchCancelRef.current();
       resourceWatchCancelRef.current = null;
@@ -2967,15 +2379,24 @@ export const App: React.FC = () => {
       setApplyingSelection(false);
     }
 
+    let disposed = false;
+    let reconnecting = false;
+    // 快照返回前到达的增量仍立即展示，并在快照上重放。
+    let pending: PodWatchEvent[] | null = needPodsHttp ? [] : null;
+    setPodWatchIssue("");
     if (needPodsHttp) {
-      loadPods(effectiveClusterId, effectiveNamespace)
-        .then(() => {
-          const cur = activeClusterNsRef.current;
-          // 与当前视图无关：在 Deployments 等页后台 loadPods 成功后也要更新 ref，
-          // 否则切回 Pods 会误判「从未 list」而重复全量请求，列表体感滞后。
-          if (cur.clusterId === effectiveClusterId && (cur.namespace || "") === (effectiveNamespace || "")) {
-            lastPodsListFetchRef.current = { scope: scopeKey, nonce: podsListNonce };
-          }
+      podRequestRevision.current += 1;
+      setPodListIssue("加载中");
+      fetchPods(effectiveClusterId, effectiveNamespace || undefined)
+        .then(({ items, serverTimeMs }) => {
+          if (disposed) return;
+          syncServerClock(serverTimeMs);
+          setPods((pending ?? []).reduce((list, ev) => applyPodWatchEvent(list, ev, effectiveNamespace), items));
+          pending = null;
+          setPodListIssue("");
+          setApplyingSelection(false);
+          setError(null);
+          lastPodsListFetchRef.current = { scope: scopeKey, nonce: podsListNonce };
           if (podsManualRefreshToastRef.current) {
             podsManualRefreshToastRef.current = false;
             if (currentViewRef.current === "pods" || currentViewRef.current === "statefulsets") {
@@ -2984,6 +2405,9 @@ export const App: React.FC = () => {
           }
         })
         .catch((e: any) => {
+          if (disposed) return;
+          pending = null;
+          setPodListIssue(isK8sAccessDeniedError(e) ? "暂无访问权限" : "加载失败，请刷新");
           if (podsManualRefreshToastRef.current) {
             podsManualRefreshToastRef.current = false;
             setToastMessage("刷新失败，请稍后重试");
@@ -2997,11 +2421,9 @@ export const App: React.FC = () => {
             backendMsg.includes("namespaces") &&
             backendMsg.includes("not found")
           ) {
-            setError("当前命名空间在该集群中不存在或不可访问，请检查当前作用域（集群 + 命名空间）。已回退到所有命名空间。");
-            setActiveNamespace(ALL_NAMESPACES);
-            setEffectiveNamespace(ALL_NAMESPACES);
+            setError("当前命名空间在该集群中不存在或不可访问，请检查并重新应用作用域。");
           } else if (status === 404) {
-            setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+            setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
           } else if (status === 500 && backendMsg) {
             setError(`集群 API 调用失败：${backendMsg}`);
           } else if (status === 500) {
@@ -3015,22 +2437,35 @@ export const App: React.FC = () => {
     }
 
     const cancel = watchPods(effectiveClusterId, effectiveNamespace || undefined, {
+      onConnectionChange: currentView === "pods" ? setConnection : undefined,
       onEvent: (ev) => {
+        if (disposed) return;
+        pending?.push(ev);
         syncServerClock(ev.serverTimeMs);
         setPods((prev) => applyPodWatchEvent(prev, ev, effectiveNamespace));
       },
       onError: (err) => {
+        reconnecting = true;
+        setPodWatchIssue(isK8sAccessDeniedError(err) ? "暂无访问权限" : "连接中断，等待重连");
         // eslint-disable-next-line no-console
         console.error("pods watch error:", err);
-        setError(err?.message || "Pods Watch 失败，请检查集群权限或稍后重试");
       },
       onConnectionEstablished: () => {
-        void runPodsWatchGapFill();
+        if (disposed) return;
+        if (reconnecting && !pending) {
+          lastPodsWatchGapFillAtRef.current = 0;
+          setPodListIssue("重新同步中");
+        }
+        reconnecting = false;
+        setPodWatchIssue("");
+        if (!pending) void runPodsWatchGapFill();
       },
     });
     podsWatchCancelRef.current = cancel;
 
     return () => {
+      disposed = true;
+      podRequestRevision.current += 1;
       if (podsWatchCancelRef.current) {
         podsWatchCancelRef.current();
         podsWatchCancelRef.current = null;
@@ -3043,712 +2478,28 @@ export const App: React.FC = () => {
     pageVisible,
     listScopeKey,
     podsListNonce,
-    loadPods,
     runPodsWatchGapFill,
     syncServerClock,
   ]);
 
-  // Deployments：独立列表状态 + 与 Pods 相同的「作用域内跳过重复 HTTP」策略
-  useEffect(() => {
-    if (!effectiveClusterId) return;
-    if (!pageVisible) return;
-    if (currentView !== "deployments") return;
-
-    if (resourceWatchCancelRef.current) {
-      resourceWatchCancelRef.current();
-      resourceWatchCancelRef.current = null;
-    }
-
-    const scopeKey = listScopeKey;
-    const last = lastDeploymentsListFetchRef.current;
-    const needDeploymentsHttp = !last || last.scope !== scopeKey || last.nonce !== deploymentsListNonce;
-
-    const ns = effectiveNamespace || undefined;
-
-    if (!needDeploymentsHttp) {
-      setApplyingSelection(false);
-    }
-
-    if (needDeploymentsHttp) {
-      setDeploymentLoading(true);
-      setError(null);
-      fetchResourceList<K8sItem>(effectiveClusterId, "deployments", ns)
-        .then(({ items, serverTimeMs }) => {
-          syncServerClock(serverTimeMs);
-          const cur = activeClusterNsRef.current;
-          if (currentViewRef.current !== "deployments") {
-            if (deploymentsManualRefreshToastRef.current) deploymentsManualRefreshToastRef.current = false;
-            return;
-          }
-          if (cur.clusterId !== effectiveClusterId || (cur.namespace || "") !== (effectiveNamespace || "")) {
-            if (deploymentsManualRefreshToastRef.current) deploymentsManualRefreshToastRef.current = false;
-            return;
-          }
-          setDeploymentItems(items as K8sItem[]);
-          setError(null);
-          lastDeploymentsListFetchRef.current = { scope: scopeKey, nonce: deploymentsListNonce };
-          if (deploymentsManualRefreshToastRef.current) {
-            deploymentsManualRefreshToastRef.current = false;
-            setToastMessage("列表已刷新");
-          }
-        })
-        .catch((err: any) => {
-          if (deploymentsManualRefreshToastRef.current) {
-            deploymentsManualRefreshToastRef.current = false;
-            setToastMessage("刷新失败，请稍后重试");
-          }
-          const status = err?.response?.status;
-          const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
-          else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
-          else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
-          else setError(err?.message || "加载失败，请稍后重试");
-        })
-        .finally(() => {
-          setDeploymentLoading(false);
-          setApplyingSelection(false);
-        });
-    }
-
-    const cancel = watchResourceList<K8sItem>(effectiveClusterId, "deployments", ns, {
-      onEvent: (ev) => {
-        syncServerClock(ev.serverTimeMs);
-        setDeploymentItems((prev) => applyK8sNamespacedWatchEvent(prev, ev, effectiveNamespace));
-      },
-      onError: (err) => {
-        // eslint-disable-next-line no-console
-        console.error("deployments watch error:", err);
-        fetchResourceList<K8sItem>(effectiveClusterId, "deployments", ns)
-          .then(({ items, serverTimeMs }) => {
-            syncServerClock(serverTimeMs);
-            if (currentViewRef.current !== "deployments") return;
-            setDeploymentItems(items as K8sItem[]);
-          })
-          .catch(() => {});
-      },
-      onConnectionEstablished: () => {
-        void runDeploymentsWatchGapFill();
-      },
-    });
-    resourceWatchCancelRef.current = cancel;
-
-    return () => {
-      if (resourceWatchCancelRef.current) {
-        resourceWatchCancelRef.current();
-        resourceWatchCancelRef.current = null;
-      }
-    };
-  }, [
-    effectiveClusterId,
-    effectiveNamespace,
-    currentView,
-    pageVisible,
-    listScopeKey,
-    deploymentsListNonce,
-    runDeploymentsWatchGapFill,
-    syncServerClock,
-  ]);
-
-  // StatefulSets：独立列表 + Watch；不关闭 Pods Watch（实例数据复用 Pods 缓存）
-  useEffect(() => {
-    if (!effectiveClusterId) return;
-    if (!pageVisible) return;
-    if (currentView !== "statefulsets") return;
-
-    if (resourceWatchCancelRef.current) {
-      resourceWatchCancelRef.current();
-      resourceWatchCancelRef.current = null;
-    }
-
-    const scopeKey = listScopeKey;
-    const last = lastStatefulsetsListFetchRef.current;
-    const needStsHttp = !last || last.scope !== scopeKey || last.nonce !== statefulsetsListNonce;
-    const ns = effectiveNamespace || undefined;
-
-    if (!needStsHttp) {
-      setApplyingSelection(false);
-    }
-
-    if (needStsHttp) {
-      setStatefulsetLoading(true);
-      setError(null);
-      fetchResourceList<K8sItem>(effectiveClusterId, "statefulsets", ns)
-        .then(({ items, serverTimeMs }) => {
-          syncServerClock(serverTimeMs);
-          const cur = activeClusterNsRef.current;
-          if (currentViewRef.current !== "statefulsets") {
-            if (statefulsetsManualRefreshToastRef.current) statefulsetsManualRefreshToastRef.current = false;
-            return;
-          }
-          if (cur.clusterId !== effectiveClusterId || (cur.namespace || "") !== (effectiveNamespace || "")) {
-            if (statefulsetsManualRefreshToastRef.current) statefulsetsManualRefreshToastRef.current = false;
-            return;
-          }
-          setStatefulsetItems(items as K8sItem[]);
-          setError(null);
-          lastStatefulsetsListFetchRef.current = { scope: scopeKey, nonce: statefulsetsListNonce };
-          if (statefulsetsManualRefreshToastRef.current) {
-            statefulsetsManualRefreshToastRef.current = false;
-            setToastMessage("列表已刷新");
-          }
-        })
-        .catch((err: any) => {
-          if (statefulsetsManualRefreshToastRef.current) {
-            statefulsetsManualRefreshToastRef.current = false;
-            setToastMessage("刷新失败，请稍后重试");
-          }
-          const status = err?.response?.status;
-          const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
-          else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
-          else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
-          else setError(err?.message || "加载失败，请稍后重试");
-        })
-        .finally(() => {
-          setStatefulsetLoading(false);
-          setApplyingSelection(false);
-        });
-    }
-
-    const cancel = watchResourceList<K8sItem>(effectiveClusterId, "statefulsets", ns, {
-      onEvent: (ev) => {
-        syncServerClock(ev.serverTimeMs);
-        setStatefulsetItems((prev) => applyK8sNamespacedWatchEvent(prev, ev, effectiveNamespace));
-      },
-      onError: (err) => {
-        // eslint-disable-next-line no-console
-        console.error("statefulsets watch error:", err);
-        fetchResourceList<K8sItem>(effectiveClusterId, "statefulsets", ns)
-          .then(({ items, serverTimeMs }) => {
-            syncServerClock(serverTimeMs);
-            if (currentViewRef.current !== "statefulsets") return;
-            setStatefulsetItems(items as K8sItem[]);
-          })
-          .catch(() => {});
-      },
-      onConnectionEstablished: () => {
-        void runStatefulsetsWatchGapFill();
-      },
-    });
-    resourceWatchCancelRef.current = cancel;
-
-    return () => {
-      if (resourceWatchCancelRef.current) {
-        resourceWatchCancelRef.current();
-        resourceWatchCancelRef.current = null;
-      }
-    };
-  }, [
-    effectiveClusterId,
-    effectiveNamespace,
-    currentView,
-    pageVisible,
-    listScopeKey,
-    statefulsetsListNonce,
-    runStatefulsetsWatchGapFill,
-    syncServerClock,
-  ]);
-
-  // Ingresses：独立列表 + Watch（与 Deployments / StatefulSets 一致的作用域缓存策略）
-  useEffect(() => {
-    if (!effectiveClusterId) return;
-    if (!pageVisible) return;
-    if (currentView !== "ingresses") return;
-
-    if (resourceWatchCancelRef.current) {
-      resourceWatchCancelRef.current();
-      resourceWatchCancelRef.current = null;
-    }
-
-    const scopeKey = listScopeKey;
-    const last = lastIngressesListFetchRef.current;
-    const needIngressHttp = !last || last.scope !== scopeKey || last.nonce !== ingressesListNonce;
-    const ns = effectiveNamespace || undefined;
-
-    if (!needIngressHttp) {
-      setApplyingSelection(false);
-    }
-
-    if (needIngressHttp) {
-      setIngressLoading(true);
-      setError(null);
-      fetchResourceList<K8sItem>(effectiveClusterId, "ingresses", ns)
-        .then(({ items, serverTimeMs }) => {
-          syncServerClock(serverTimeMs);
-          const cur = activeClusterNsRef.current;
-          if (currentViewRef.current !== "ingresses") {
-            if (ingressesManualRefreshToastRef.current) ingressesManualRefreshToastRef.current = false;
-            return;
-          }
-          if (cur.clusterId !== effectiveClusterId || (cur.namespace || "") !== (effectiveNamespace || "")) {
-            if (ingressesManualRefreshToastRef.current) ingressesManualRefreshToastRef.current = false;
-            return;
-          }
-          setIngressItems(items as K8sItem[]);
-          setError(null);
-          lastIngressesListFetchRef.current = { scope: scopeKey, nonce: ingressesListNonce };
-          if (ingressesManualRefreshToastRef.current) {
-            ingressesManualRefreshToastRef.current = false;
-            setToastMessage("列表已刷新");
-          }
-        })
-        .catch((err: any) => {
-          if (ingressesManualRefreshToastRef.current) {
-            ingressesManualRefreshToastRef.current = false;
-            setToastMessage("刷新失败，请稍后重试");
-          }
-          const status = err?.response?.status;
-          const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
-          else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
-          else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
-          else setError(err?.message || "加载失败，请稍后重试");
-        })
-        .finally(() => {
-          setIngressLoading(false);
-          setApplyingSelection(false);
-        });
-    }
-
-    const cancel = watchResourceList<K8sItem>(effectiveClusterId, "ingresses", ns, {
-      onEvent: (ev) => {
-        syncServerClock(ev.serverTimeMs);
-        setIngressItems((prev) => applyK8sNamespacedWatchEvent(prev, ev, effectiveNamespace));
-      },
-      onError: (err) => {
-        // eslint-disable-next-line no-console
-        console.error("ingresses watch error:", err);
-        fetchResourceList<K8sItem>(effectiveClusterId, "ingresses", ns)
-          .then(({ items, serverTimeMs }) => {
-            syncServerClock(serverTimeMs);
-            if (currentViewRef.current !== "ingresses") return;
-            setIngressItems(items as K8sItem[]);
-          })
-          .catch(() => {});
-      },
-      onConnectionEstablished: () => {
-        void runIngressesWatchGapFill();
-      },
-    });
-    resourceWatchCancelRef.current = cancel;
-
-    return () => {
-      if (resourceWatchCancelRef.current) {
-        resourceWatchCancelRef.current();
-        resourceWatchCancelRef.current = null;
-      }
-    };
-  }, [
-    effectiveClusterId,
-    effectiveNamespace,
-    currentView,
-    pageVisible,
-    listScopeKey,
-    ingressesListNonce,
-    runIngressesWatchGapFill,
-    syncServerClock,
-  ]);
-
-  // Services：独立列表 + Watch（与 Ingress 一致的作用域缓存）
-  useEffect(() => {
-    if (!effectiveClusterId) return;
-    if (!pageVisible) return;
-    if (currentView !== "services") return;
-
-    if (resourceWatchCancelRef.current) {
-      resourceWatchCancelRef.current();
-      resourceWatchCancelRef.current = null;
-    }
-
-    const scopeKey = listScopeKey;
-    const last = lastServicesListFetchRef.current;
-    const needHttp = !last || last.scope !== scopeKey || last.nonce !== servicesListNonce;
-    const ns = effectiveNamespace || undefined;
-
-    if (!needHttp) {
-      setApplyingSelection(false);
-    }
-
-    if (needHttp) {
-      setServiceLoading(true);
-      setError(null);
-      fetchResourceList<K8sItem>(effectiveClusterId, "services", ns)
-        .then(({ items, serverTimeMs }) => {
-          syncServerClock(serverTimeMs);
-          const cur = activeClusterNsRef.current;
-          if (currentViewRef.current !== "services") {
-            if (servicesManualRefreshToastRef.current) servicesManualRefreshToastRef.current = false;
-            return;
-          }
-          if (cur.clusterId !== effectiveClusterId || (cur.namespace || "") !== (effectiveNamespace || "")) {
-            if (servicesManualRefreshToastRef.current) servicesManualRefreshToastRef.current = false;
-            return;
-          }
-          setServiceItems(items as K8sItem[]);
-          setError(null);
-          lastServicesListFetchRef.current = { scope: scopeKey, nonce: servicesListNonce };
-          if (servicesManualRefreshToastRef.current) {
-            servicesManualRefreshToastRef.current = false;
-            setToastMessage("列表已刷新");
-          }
-        })
-        .catch((err: any) => {
-          if (servicesManualRefreshToastRef.current) {
-            servicesManualRefreshToastRef.current = false;
-            setToastMessage("刷新失败，请稍后重试");
-          }
-          const status = err?.response?.status;
-          const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
-          else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
-          else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
-          else setError(err?.message || "加载失败，请稍后重试");
-        })
-        .finally(() => {
-          setServiceLoading(false);
-          setApplyingSelection(false);
-        });
-    }
-
-    const cancel = watchResourceList<K8sItem>(effectiveClusterId, "services", ns, {
-      onEvent: (ev) => {
-        syncServerClock(ev.serverTimeMs);
-        setServiceItems((prev) => applyK8sNamespacedWatchEvent(prev, ev, effectiveNamespace));
-      },
-      onError: (err) => {
-        // eslint-disable-next-line no-console
-        console.error("services watch error:", err);
-        fetchResourceList<K8sItem>(effectiveClusterId, "services", ns)
-          .then(({ items, serverTimeMs }) => {
-            syncServerClock(serverTimeMs);
-            if (currentViewRef.current !== "services") return;
-            setServiceItems(items as K8sItem[]);
-          })
-          .catch(() => {});
-      },
-      onConnectionEstablished: () => {
-        void runServicesWatchGapFill();
-      },
-    });
-    resourceWatchCancelRef.current = cancel;
-
-    return () => {
-      if (resourceWatchCancelRef.current) {
-        resourceWatchCancelRef.current();
-        resourceWatchCancelRef.current = null;
-      }
-    };
-  }, [
-    effectiveClusterId,
-    effectiveNamespace,
-    currentView,
-    pageVisible,
-    listScopeKey,
-    servicesListNonce,
-    runServicesWatchGapFill,
-    syncServerClock,
-  ]);
-
-  // PersistentVolumeClaims：独立列表 + Watch
-  useEffect(() => {
-    if (!effectiveClusterId) return;
-    if (!pageVisible) return;
-    if (currentView !== "persistentvolumeclaims") return;
-
-    if (resourceWatchCancelRef.current) {
-      resourceWatchCancelRef.current();
-      resourceWatchCancelRef.current = null;
-    }
-
-    const scopeKey = listScopeKey;
-    const last = lastPvcsListFetchRef.current;
-    const needHttp = !last || last.scope !== scopeKey || last.nonce !== pvcsListNonce;
-    const ns = effectiveNamespace || undefined;
-
-    if (!needHttp) {
-      setApplyingSelection(false);
-    }
-
-    if (needHttp) {
-      setPvcLoading(true);
-      setError(null);
-      fetchResourceList<K8sItem>(effectiveClusterId, "persistentvolumeclaims", ns)
-        .then(({ items, serverTimeMs }) => {
-          syncServerClock(serverTimeMs);
-          const cur = activeClusterNsRef.current;
-          if (currentViewRef.current !== "persistentvolumeclaims") {
-            if (pvcsManualRefreshToastRef.current) pvcsManualRefreshToastRef.current = false;
-            return;
-          }
-          if (cur.clusterId !== effectiveClusterId || (cur.namespace || "") !== (effectiveNamespace || "")) {
-            if (pvcsManualRefreshToastRef.current) pvcsManualRefreshToastRef.current = false;
-            return;
-          }
-          setPvcItems(items as K8sItem[]);
-          setError(null);
-          lastPvcsListFetchRef.current = { scope: scopeKey, nonce: pvcsListNonce };
-          if (pvcsManualRefreshToastRef.current) {
-            pvcsManualRefreshToastRef.current = false;
-            setToastMessage("列表已刷新");
-          }
-        })
-        .catch((err: any) => {
-          if (pvcsManualRefreshToastRef.current) {
-            pvcsManualRefreshToastRef.current = false;
-            setToastMessage("刷新失败，请稍后重试");
-          }
-          const status = err?.response?.status;
-          const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
-          else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
-          else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
-          else setError(err?.message || "加载失败，请稍后重试");
-        })
-        .finally(() => {
-          setPvcLoading(false);
-          setApplyingSelection(false);
-        });
-    }
-
-    const cancel = watchResourceList<K8sItem>(effectiveClusterId, "persistentvolumeclaims", ns, {
-      onEvent: (ev) => {
-        syncServerClock(ev.serverTimeMs);
-        setPvcItems((prev) => applyK8sNamespacedWatchEvent(prev, ev, effectiveNamespace));
-      },
-      onError: (err) => {
-        // eslint-disable-next-line no-console
-        console.error("pvc watch error:", err);
-        fetchResourceList<K8sItem>(effectiveClusterId, "persistentvolumeclaims", ns)
-          .then(({ items, serverTimeMs }) => {
-            syncServerClock(serverTimeMs);
-            if (currentViewRef.current !== "persistentvolumeclaims") return;
-            setPvcItems(items as K8sItem[]);
-          })
-          .catch(() => {});
-      },
-      onConnectionEstablished: () => {
-        void runPvcsWatchGapFill();
-      },
-    });
-    resourceWatchCancelRef.current = cancel;
-
-    return () => {
-      if (resourceWatchCancelRef.current) {
-        resourceWatchCancelRef.current();
-        resourceWatchCancelRef.current = null;
-      }
-    };
-  }, [
-    effectiveClusterId,
-    effectiveNamespace,
-    currentView,
-    pageVisible,
-    listScopeKey,
-    pvcsListNonce,
-    runPvcsWatchGapFill,
-    syncServerClock,
-  ]);
-
-  // ConfigMaps：独立列表 + Watch（引用关系由 raw Pods 派生）
-  useEffect(() => {
-    if (!effectiveClusterId) return;
-    if (!pageVisible) return;
-    if (currentView !== "configmaps") return;
-
-    if (resourceWatchCancelRef.current) {
-      resourceWatchCancelRef.current();
-      resourceWatchCancelRef.current = null;
-    }
-
-    const scopeKey = listScopeKey;
-    const last = lastConfigMapsListFetchRef.current;
-    const needHttp = !last || last.scope !== scopeKey || last.nonce !== configMapsListNonce;
-    const ns = effectiveNamespace || undefined;
-
-    if (!needHttp) {
-      setApplyingSelection(false);
-    }
-
-    if (needHttp) {
-      setConfigMapLoading(true);
-      setError(null);
-      fetchResourceList<ConfigMap>(effectiveClusterId, "configmaps", ns)
-        .then(({ items, serverTimeMs }) => {
-          syncServerClock(serverTimeMs);
-          const cur = activeClusterNsRef.current;
-          if (currentViewRef.current !== "configmaps") {
-            if (configMapsManualRefreshToastRef.current) configMapsManualRefreshToastRef.current = false;
-            return;
-          }
-          if (cur.clusterId !== effectiveClusterId || (cur.namespace || "") !== (effectiveNamespace || "")) {
-            if (configMapsManualRefreshToastRef.current) configMapsManualRefreshToastRef.current = false;
-            return;
-          }
-          setConfigMapItems(items);
-          setError(null);
-          lastConfigMapsListFetchRef.current = { scope: scopeKey, nonce: configMapsListNonce };
-          if (configMapsManualRefreshToastRef.current) {
-            configMapsManualRefreshToastRef.current = false;
-            setToastMessage("列表已刷新");
-          }
-        })
-        .catch((err: any) => {
-          if (configMapsManualRefreshToastRef.current) {
-            configMapsManualRefreshToastRef.current = false;
-            setToastMessage("刷新失败，请稍后重试");
-          }
-          const status = err?.response?.status;
-          const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
-          else if (status === 403) setError("当前账号没有 list configmaps 权限");
-          else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
-          else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
-          else setError(err?.message || "加载失败，请稍后重试");
-        })
-        .finally(() => {
-          setConfigMapLoading(false);
-          setApplyingSelection(false);
-        });
-    }
-
-    const cancel = watchResourceList<ConfigMap>(effectiveClusterId, "configmaps", ns, {
-      onEvent: (ev) => {
-        syncServerClock(ev.serverTimeMs);
-        setConfigMapItems((prev) => applyK8sNamespacedWatchEvent(prev as unknown as K8sItem[], ev as any, effectiveNamespace) as unknown as ConfigMap[]);
-      },
-      onError: (err) => {
-        // eslint-disable-next-line no-console
-        console.error("configmaps watch error:", err);
-        fetchResourceList<ConfigMap>(effectiveClusterId, "configmaps", ns)
-          .then(({ items, serverTimeMs }) => {
-            syncServerClock(serverTimeMs);
-            if (currentViewRef.current !== "configmaps") return;
-            setConfigMapItems(items);
-          })
-          .catch(() => {});
-      },
-      onConnectionEstablished: () => {
-        void runConfigMapsWatchGapFill();
-      },
-    });
-    resourceWatchCancelRef.current = cancel;
-
-    return () => {
-      if (resourceWatchCancelRef.current) {
-        resourceWatchCancelRef.current();
-        resourceWatchCancelRef.current = null;
-      }
-    };
-  }, [
-    effectiveClusterId,
-    effectiveNamespace,
-    currentView,
-    pageVisible,
-    listScopeKey,
-    configMapsListNonce,
-    runConfigMapsWatchGapFill,
-    syncServerClock,
-  ]);
-
-  // Events：命名空间作用域 list + watch（与 PVC 同模式，独立 eventItems）
-  useEffect(() => {
-    if (!effectiveClusterId) return;
-    if (!pageVisible) return;
-    if (currentView !== "events") return;
-
-    if (resourceWatchCancelRef.current) {
-      resourceWatchCancelRef.current();
-      resourceWatchCancelRef.current = null;
-    }
-
-    const scopeKey = listScopeKey;
-    const last = lastEventsListFetchRef.current;
-    const needHttp = !last || last.scope !== scopeKey || last.nonce !== eventsListNonce;
-    const ns = effectiveNamespace || undefined;
-
-    if (!needHttp) {
-      setApplyingSelection(false);
-    }
-
-    if (needHttp) {
-      setEventLoading(true);
-      setError(null);
-      fetchResourceList<K8sItem>(effectiveClusterId, "events", ns)
-        .then(({ items, serverTimeMs }) => {
-          syncServerClock(serverTimeMs);
-          const cur = activeClusterNsRef.current;
-          if (currentViewRef.current !== "events") {
-            if (eventsManualRefreshToastRef.current) eventsManualRefreshToastRef.current = false;
-            return;
-          }
-          if (cur.clusterId !== effectiveClusterId || (cur.namespace || "") !== (effectiveNamespace || "")) {
-            if (eventsManualRefreshToastRef.current) eventsManualRefreshToastRef.current = false;
-            return;
-          }
-          setEventItems(items as K8sItem[]);
-          setError(null);
-          lastEventsListFetchRef.current = { scope: scopeKey, nonce: eventsListNonce };
-          if (eventsManualRefreshToastRef.current) {
-            eventsManualRefreshToastRef.current = false;
-            setToastMessage("列表已刷新");
-          }
-        })
-        .catch((err: any) => {
-          if (eventsManualRefreshToastRef.current) {
-            eventsManualRefreshToastRef.current = false;
-            setToastMessage("刷新失败，请稍后重试");
-          }
-          const status = err?.response?.status;
-          const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
-          else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
-          else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
-          else setError(err?.message || "加载失败，请稍后重试");
-        })
-        .finally(() => {
-          setEventLoading(false);
-          setApplyingSelection(false);
-        });
-    }
-
-    const cancel = watchResourceList<K8sItem>(effectiveClusterId, "events", ns, {
-      onEvent: (ev) => {
-        syncServerClock(ev.serverTimeMs);
-        setEventItems((prev) => applyK8sNamespacedWatchEvent(prev, ev, effectiveNamespace));
-      },
-      onError: (err) => {
-        // eslint-disable-next-line no-console
-        console.error("events watch error:", err);
-        fetchResourceList<K8sItem>(effectiveClusterId, "events", ns)
-          .then(({ items, serverTimeMs }) => {
-            syncServerClock(serverTimeMs);
-            if (currentViewRef.current !== "events") return;
-            setEventItems(items as K8sItem[]);
-          })
-          .catch(() => {});
-      },
-      onConnectionEstablished: () => {
-        void runEventsWatchGapFill();
-      },
-    });
-    resourceWatchCancelRef.current = cancel;
-
-    return () => {
-      if (resourceWatchCancelRef.current) {
-        resourceWatchCancelRef.current();
-        resourceWatchCancelRef.current = null;
-      }
-    };
-  }, [
-    effectiveClusterId,
-    effectiveNamespace,
-    currentView,
-    pageVisible,
-    listScopeKey,
-    eventsListNonce,
-    runEventsWatchGapFill,
-    syncServerClock,
-  ]);
+  const listContext = {
+    cluster: effectiveClusterId, namespace: effectiveNamespace, view: currentView, pageVisible,
+    scope: listScopeKey, syncServerClock, setConnection, setSnapshotIssue, setError, setApplyingSelection, setToastMessage,
+  };
+  useResourceList(listContext, "deployments", deploymentsListNonce, deploymentsManualRefreshToastRef,
+    setDeploymentItems, setDeploymentLoading);
+  useResourceList(listContext, "statefulsets", statefulsetsListNonce, statefulsetsManualRefreshToastRef,
+    setStatefulsetItems, setStatefulsetLoading);
+  useResourceList(listContext, "ingresses", ingressesListNonce, ingressesManualRefreshToastRef,
+    setIngressItems, setIngressLoading);
+  useResourceList(listContext, "services", servicesListNonce, servicesManualRefreshToastRef,
+    setServiceItems, setServiceLoading);
+  useResourceList(listContext, "persistentvolumeclaims", pvcsListNonce, pvcsManualRefreshToastRef,
+    setPvcItems, setPvcLoading);
+  useResourceList(listContext, "configmaps", configMapsListNonce, configMapsManualRefreshToastRef,
+    setConfigMapItems, setConfigMapLoading);
+  useResourceList(listContext, "events", eventsListNonce, eventsManualRefreshToastRef,
+    setEventItems, setEventLoading);
 
   // Nodes：集群级列表 + Watch（与命名空间选择无关，缓存键仅用 cluster + applyRevision）
   useEffect(() => {
@@ -3826,7 +2577,7 @@ export const App: React.FC = () => {
           }
           const status = err?.response?.status;
           const backendMsg = err?.response?.data?.error;
-          if (status === 404) setError("当前集群不存在，请点击「刷新」重载 kubeconfig 目录");
+          if (status === 404) setError("当前集群不存在，请打开顶栏作用域菜单刷新集群列表");
           else if (status === 500 && backendMsg) setError(`集群 API 调用失败：${backendMsg}`);
           else if (status === 500) setError("当前集群不可用，请检查 kubeconfig 与集群连通性，或点击「刷新」重试");
           else setError(err?.message || "加载失败，请稍后重试");
@@ -3858,6 +2609,7 @@ export const App: React.FC = () => {
         fetchResourceList<K8sItem>(cid, "nodes", undefined)
           .then(({ items, serverTimeMs }) => {
             syncServerClock(serverTimeMs);
+            if (!isCurrentScope()) return;
             if (currentViewRef.current !== "nodes") return;
             setNodeItems(items as K8sItem[]);
           })
@@ -3889,72 +2641,66 @@ export const App: React.FC = () => {
     syncServerClock,
   ]);
 
-  // Ingress 排障辅助：同作用域 Services list + watch（独立 cancel ref，不打断 Ingress 主 watch）
+  // Ingress 只在同一轮 Service 快照成功后判断后端是否缺失。
+  const needsIngressServices = currentView === "ingresses" || describeTarget?.kind === "ingress";
   useEffect(() => {
-    if (!effectiveClusterId || !pageVisible) {
-      if (ingressAuxWatchCancelRef.current) {
-        ingressAuxWatchCancelRef.current();
-        ingressAuxWatchCancelRef.current = null;
-      }
-      return;
-    }
-    const keepAux =
-      currentView === "ingresses" || describeTarget?.kind === "ingress";
-    if (!keepAux) {
-      if (ingressAuxWatchCancelRef.current) {
-        ingressAuxWatchCancelRef.current();
-        ingressAuxWatchCancelRef.current = null;
-      }
-      setIngressAuxServices([]);
-      return;
-    }
-
-    if (ingressAuxWatchCancelRef.current) {
-      ingressAuxWatchCancelRef.current();
-      ingressAuxWatchCancelRef.current = null;
-    }
-
+    if (!effectiveClusterId || !pageVisible || !needsIngressServices) return;
     const ns = effectiveNamespace || undefined;
-    fetchResourceList<K8sItem>(effectiveClusterId, "services", ns)
-      .then(({ items, serverTimeMs }) => {
-        syncServerClock(serverTimeMs);
-        if (!ingressAuxNeededRef.current) return;
-        setIngressAuxServices(items as K8sItem[]);
-      })
-      .catch(() => {});
-
+    let controller: AbortController;
+    let connected = false;
+    let pending: ResourceWatchEvent<K8sItem>[] | null = null;
+    const reload = () => {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      pending = [];
+      setIngressServiceIssue("加载中");
+      fetchResourceList<K8sItem>(effectiveClusterId, "services", ns, signal)
+        .then(({ items, serverTimeMs }) => {
+          if (signal.aborted) return;
+          syncServerClock(serverTimeMs);
+          setIngressAuxServices((pending ?? []).reduce((list, ev) => applyK8sNamespacedWatchEvent(list, ev, effectiveNamespace), items));
+          pending = null;
+          setIngressServiceIssue("");
+        })
+        .catch((err) => {
+          if (signal.aborted) return;
+          pending = null;
+          setIngressServiceIssue(isK8sAccessDeniedError(err) ? "暂无访问权限" : "加载失败，请刷新");
+        });
+    };
+    reload();
     const cancel = watchResourceList<K8sItem>(effectiveClusterId, "services", ns, {
       onEvent: (ev) => {
+        if (controller.signal.aborted) return;
         syncServerClock(ev.serverTimeMs);
+        pending?.push(ev);
         setIngressAuxServices((prev) => applyK8sNamespacedWatchEvent(prev, ev, effectiveNamespace));
       },
-      onError: () => {
-        fetchResourceList<K8sItem>(effectiveClusterId, "services", ns)
-          .then(({ items, serverTimeMs }) => {
-            syncServerClock(serverTimeMs);
-            if (!ingressAuxNeededRef.current) return;
-            setIngressAuxServices(items as K8sItem[]);
-          })
-          .catch(() => {});
+      onError: (err) => {
+        controller.abort();
+        pending = null;
+        connected = true;
+        setIngressServiceIssue(isK8sAccessDeniedError(err) ? "暂无访问权限" : "连接中断，等待重连");
       },
+      onConnectionEstablished: () => {
+        if (connected) reload();
+        connected = true;
+      },
+      shouldReconnect: (err) => !isK8sAccessDeniedError(err),
     });
-    ingressAuxWatchCancelRef.current = cancel;
-
     return () => {
-      if (ingressAuxWatchCancelRef.current) {
-        ingressAuxWatchCancelRef.current();
-        ingressAuxWatchCancelRef.current = null;
-      }
+      controller.abort();
+      cancel();
+      setIngressServiceIssue("加载中");
+      setIngressAuxServices([]);
     };
-  }, [
-    effectiveClusterId,
-    effectiveNamespace,
-    currentView,
-    pageVisible,
-    listScopeKey,
-    syncServerClock,
-    describeTarget?.kind,
-  ]);
+  }, [effectiveClusterId, effectiveNamespace, needsIngressServices, pageVisible, listScopeKey, ingressesListNonce, syncServerClock]);
+
+  const ingressIssues = useMemo(() => ({
+    services: ingressServiceIssue,
+    pods: podListIssue || podWatchIssue,
+  }), [ingressServiceIssue, podListIssue, podWatchIssue]);
 
   // Services 排障：Endpoints list + watch（独立 cancel ref）
   useEffect(() => {
@@ -3983,7 +2729,7 @@ export const App: React.FC = () => {
     fetchResourceList<K8sItem>(effectiveClusterId, "endpoints", ns)
       .then(({ items, serverTimeMs }) => {
         syncServerClock(serverTimeMs);
-        if (!serviceEndpointsNeededRef.current) return;
+        if (!isCurrentScope() || !serviceEndpointsNeededRef.current) return;
         setServiceEndpointItems(items as K8sItem[]);
       })
       .catch(() => {});
@@ -3997,7 +2743,7 @@ export const App: React.FC = () => {
         fetchResourceList<K8sItem>(effectiveClusterId, "endpoints", ns)
           .then(({ items, serverTimeMs }) => {
             syncServerClock(serverTimeMs);
-            if (!serviceEndpointsNeededRef.current) return;
+            if (!isCurrentScope() || !serviceEndpointsNeededRef.current) return;
             setServiceEndpointItems(items as K8sItem[]);
           })
           .catch(() => {});
@@ -4089,24 +2835,32 @@ export const App: React.FC = () => {
     nodes: "Nodes",
   };
 
-  const filteredPods = useMemo(
-    () =>
-      pods.filter((p) => {
-        const k = nameFilter.trim().toLowerCase();
-        if (!k) return true;
-        return p.metadata.name.toLowerCase().includes(k);
-      }),
-    [pods, nameFilter],
+  const targetRows = ({
+    pods, deployments: deploymentItems, statefulsets: statefulsetItems, configmaps: configMapItems,
+    persistentvolumeclaims: pvcItems, services: serviceItems, ingresses: ingressItems, secrets: secretsList.items,
+  } as Partial<Record<ResourceKind, Array<K8sItem | Pod | SecretSummary>>>)[currentView] ?? [];
+  const ageRows = currentView === "events" ? eventItems : currentView === "nodes" ? nodeItems : targetRows;
+  const liveUntil = useMemo(() => activeSort?.key === "age" ? ageSortLiveUntil(ageRows) : 0,
+    [activeSort?.key, ageRows]);
+  const liveSort = liveUntil > getCurrentServerNow(serverClockSnapshot, Date.now());
+  const appTick = listAgeTickActive && (describeTarget !== null || liveSort);
+  const clientNowTick = useNowTick(1000, appTick);
+  const listAgeNow = useMemo(
+    () => getCurrentServerNow(serverClockSnapshot, appTick ? clientNowTick : Date.now()),
+    [serverClockSnapshot, clientNowTick, appTick, liveUntil],
   );
+  const filteredPods = useMemo(() => {
+    const rows = podFilter
+      ? "ownerUids" in podFilter ? ownedPods(pods, podFilter)
+        : podsMatchingSelector(pods, podFilter.namespace, podFilter.selector)
+      : locate(pods, exactTarget);
+    const k = nameFilter.trim().toLowerCase();
+    return k ? rows.filter(p => p.metadata.name.toLowerCase().includes(k)) : rows;
+  }, [pods, nameFilter, podFilter, exactTarget]);
 
-  // Pods 全局提示：只要存在任意非“健康”标签就提示
   const hasNonHealthyPods = useMemo(
-    () =>
-      pods.some((p) => {
-        const label = p.healthLabel || "健康";
-        return label !== "健康";
-      }),
-    [pods],
+    () => filteredPods.some(p => (p.healthLabel ?? "健康") !== "健康"),
+    [filteredPods],
   );
 
   const filteredResourceItems = useMemo(
@@ -4120,38 +2874,42 @@ export const App: React.FC = () => {
   );
 
   const filteredDeployments = useMemo(() => {
+    const rows = locate(deploymentItems, exactTarget);
     const k = nameFilter.trim().toLowerCase();
-    if (!k) return deploymentItems;
-    return deploymentItems.filter((i) => (i.metadata?.name ?? "").toLowerCase().includes(k));
-  }, [deploymentItems, nameFilter]);
+    if (!k) return rows;
+    return rows.filter((i) => (i.metadata?.name ?? "").toLowerCase().includes(k));
+  }, [exactTarget, deploymentItems, nameFilter]);
 
   const filteredStatefulSets = useMemo(() => {
+    const rows = locate(statefulsetItems, exactTarget);
     const k = nameFilter.trim().toLowerCase();
-    if (!k) return statefulsetItems;
-    return statefulsetItems.filter((i) => (i.metadata?.name ?? "").toLowerCase().includes(k));
-  }, [statefulsetItems, nameFilter]);
+    if (!k) return rows;
+    return rows.filter((i) => (i.metadata?.name ?? "").toLowerCase().includes(k));
+  }, [exactTarget, statefulsetItems, nameFilter]);
 
   const filteredIngresses = useMemo(() => {
+    const rows = locate(ingressItems, exactTarget);
     const k = nameFilter.trim();
-    if (!k) return ingressItems;
-    return ingressItems.filter((i) => ingressMatchesNameOrHostFilter(i, k));
-  }, [ingressItems, nameFilter]);
+    if (!k) return rows;
+    return rows.filter((i) => ingressMatchesNameOrHostFilter(i, k));
+  }, [exactTarget, ingressItems, nameFilter]);
 
   /** Ingress 排障模型（按全量 ingressItems 计算，供排序/主表/顶部提示复用） */
+  const matchPods = useMemo(() => indexPodSelectors(
+    currentView === "services" || currentView === "ingresses" ? pods : []
+  ), [pods, currentView]);
+  const ingressServices = useMemo(() => indexIngressServices(ingressAuxServices, effectiveNamespace),
+    [ingressAuxServices, effectiveNamespace]);
   const ingressTroubleshootByKey = useMemo(() => {
-    const m = new Map<string, ReturnType<typeof buildIngressTroubleshoot>>();
+    const m = new Map<string, ReturnType<typeof diagnoseIngress>>();
+    if (currentView !== "ingresses") return m;
     for (const raw of ingressItems) {
       const row = raw as IngressRow;
       const key = `${row.metadata.namespace ?? ""}/${row.metadata.name}`;
-      m.set(key, buildIngressTroubleshoot(row, ingressAuxServices, pods));
+      m.set(key, diagnoseIngress(row, ingressServices, matchPods, ingressIssues));
     }
     return m;
-  }, [ingressItems, ingressAuxServices, pods]);
-
-  const hasNonHealthyIngresses = useMemo(
-    () => [...ingressTroubleshootByKey.values()].some((d) => d.label !== "健康"),
-    [ingressTroubleshootByKey],
-  );
+  }, [currentView, ingressItems, ingressServices, matchPods, ingressIssues]);
 
   const ingressSortStatsByKey = useMemo(() => {
     const m = new Map<string, IngressSortStats>();
@@ -4169,6 +2927,11 @@ export const App: React.FC = () => {
     }
     return m;
   }, [filteredIngresses, ingressTroubleshootByKey]);
+
+  const hasNonHealthyIngresses = useMemo(
+    () => [...ingressSortStatsByKey.values()].some(row => row.healthRank > 0),
+    [ingressSortStatsByKey],
+  );
 
   const sortedIngresses = useMemo(() => {
     const getStats = (row: IngressRow) => {
@@ -4208,28 +2971,29 @@ export const App: React.FC = () => {
   }, [serviceEndpointItems]);
 
   const filteredServices = useMemo(() => {
+    const rows = locate(serviceItems, exactTarget);
     const k = nameFilter.trim();
-    if (!k) return serviceItems;
-    return serviceItems.filter((i) => serviceMatchesNameFilter(i, k));
-  }, [serviceItems, nameFilter]);
+    if (!k) return rows;
+    return rows.filter((i) => serviceMatchesNameFilter(i, k));
+  }, [exactTarget, serviceItems, nameFilter]);
 
-  const hasRiskyServices = useMemo(() => {
+  const serviceDiagnostics = useMemo(() => {
+    const diagnostics = new Map<string, ReturnType<typeof buildServiceListDiagnostics>>();
+    if (currentView !== "services") return diagnostics;
     for (const raw of serviceItems) {
-      const key = `${raw.metadata.namespace ?? ""}/${raw.metadata.name}`;
-      const ep = serviceEndpointsByKey.get(key);
-      const d = buildServiceListDiagnostics(raw, ep, pods);
-      if (d.label === "严重" || d.label === "警告") return true;
+      const key = (raw.metadata.namespace ?? "") + "/" + raw.metadata.name;
+      diagnostics.set(key, buildServiceListDiagnostics(raw, serviceEndpointsByKey.get(key), matchPods));
     }
-    return false;
-  }, [serviceItems, serviceEndpointsByKey, pods]);
+    return diagnostics;
+  }, [currentView, serviceItems, serviceEndpointsByKey, matchPods]);
 
   const serviceSortStatsByKey = useMemo(() => {
     const m = new Map<string, ServiceSortStats>();
     for (const raw of filteredServices) {
       const row = raw as ServiceSortRow;
       const key = `${row.metadata?.namespace ?? ""}/${row.metadata?.name}`;
-      const ep = serviceEndpointsByKey.get(key);
-      const d = buildServiceListDiagnostics(raw, ep, pods);
+      const d = serviceDiagnostics.get(key);
+      if (!d) continue;
       m.set(key, {
         type: row.spec?.type ?? "",
         endpointTotal: d.readyEp + d.notReadyEp,
@@ -4237,7 +3001,12 @@ export const App: React.FC = () => {
       });
     }
     return m;
-  }, [filteredServices, serviceEndpointsByKey, pods]);
+  }, [filteredServices, serviceDiagnostics]);
+
+  const hasRiskyServices = useMemo(
+    () => [...serviceSortStatsByKey.values()].some(row => row.healthRank >= 2),
+    [serviceSortStatsByKey],
+  );
 
   const sortedServices = useMemo(() => {
     const getStats = (row: ServiceSortRow) => {
@@ -4266,18 +3035,11 @@ export const App: React.FC = () => {
   ]);
 
   const filteredPvcs = useMemo(() => {
+    const rows = locate(pvcItems, exactTarget);
     const k = nameFilter.trim();
-    if (!k) return pvcItems;
-    return pvcItems.filter((i) => pvcMatchesNameFilter(i as PvcListRow, k));
-  }, [pvcItems, nameFilter]);
-
-  const hasRiskyPvcs = useMemo(() => {
-    for (const raw of pvcItems) {
-      const s = derivePvcStatusSummary(raw as PvcListRow);
-      if (s.label !== "健康") return true;
-    }
-    return false;
-  }, [pvcItems]);
+    if (!k) return rows;
+    return rows.filter((i) => pvcMatchesNameFilter(i as PvcListRow, k));
+  }, [exactTarget, pvcItems, nameFilter]);
 
   const pvcSortStatsByKey = useMemo(() => {
     const m = new Map<string, PvcSortStats>();
@@ -4299,6 +3061,11 @@ export const App: React.FC = () => {
     }
     return m;
   }, [filteredPvcs, pods]);
+
+  const hasRiskyPvcs = useMemo(
+    () => [...pvcSortStatsByKey.values()].some(row => row.statusRank > 0),
+    [pvcSortStatsByKey],
+  );
 
   const sortedPvcs = useMemo(() => {
     const getStats = (row: PvcSortRow) => {
@@ -4325,10 +3092,12 @@ export const App: React.FC = () => {
 
   const configMapRefsByKey = useMemo(() => {
     const m = new Map<string, ConfigMapReferenceSummary>();
+    const index = indexConfigMapReferences(configMapItems.length ? pods : []);
     for (const cm of configMapItems) {
       const ns = cm.metadata.namespace ?? "";
       const name = cm.metadata.name;
-      m.set(configMapKey(ns, name), deriveConfigMapReferences(pods, ns, name));
+      const key = configMapKey(ns, name);
+      m.set(key, summarizeConfigMapReferences(index.get(key)));
     }
     return m;
   }, [configMapItems, pods]);
@@ -4344,22 +3113,16 @@ export const App: React.FC = () => {
   }, [configMapItems, configMapRefsByKey, pods]);
 
   const filteredConfigMaps = useMemo(() => {
+    const rows = locate(configMapItems, exactTarget);
     const k = nameFilter.trim();
-    if (!k) return configMapItems;
-    return configMapItems.filter((cm) => {
+    if (!k) return rows;
+    return rows.filter((cm) => {
       const key = configMapKey(cm.metadata.namespace ?? "", cm.metadata.name);
       const refs = configMapRefsByKey.get(key) ?? deriveConfigMapReferences(pods, cm.metadata.namespace ?? "", cm.metadata.name);
       const risks = configMapRisksByKey.get(key) ?? deriveConfigMapRisks(cm, refs);
       return configMapMatchesFilter(cm, k, refs, risks);
     });
-  }, [configMapItems, configMapRefsByKey, configMapRisksByKey, nameFilter, pods]);
-
-  const hasRiskyConfigMaps = useMemo(() => {
-    for (const risks of configMapRisksByKey.values()) {
-      if (configMapRiskRank(risks) > 0) return true;
-    }
-    return false;
-  }, [configMapRisksByKey]);
+  }, [exactTarget, configMapItems, configMapRefsByKey, configMapRisksByKey, nameFilter, pods]);
 
   const configMapSortStatsByKey = useMemo(() => {
     const m = new Map<string, ConfigMapSortStats>();
@@ -4376,6 +3139,11 @@ export const App: React.FC = () => {
     }
     return m;
   }, [filteredConfigMaps, configMapRefsByKey, configMapRisksByKey, pods]);
+
+  const hasRiskyConfigMaps = useMemo(
+    () => [...configMapSortStatsByKey.values()].some(row => row.riskRank > 0),
+    [configMapSortStatsByKey],
+  );
 
   const sortedConfigMaps = useMemo(() => {
     const getStats = (row: ConfigMapListRow) => {
@@ -4399,13 +3167,14 @@ export const App: React.FC = () => {
   }, [eventItems, nameFilter]);
 
   const hasWarningEvents = useMemo(
-    () => eventItems.some((i) => (i as EventSortRow).type?.toLowerCase() === "warning"),
-    [eventItems],
+    () => filteredEvents.some((i) => (i as EventSortRow).type?.toLowerCase() === "warning"),
+    [filteredEvents],
   );
 
   const sortedEvents = useMemo(() => {
     const rows = filteredEvents as EventSortRow[];
-    const getStats = (row: EventSortRow) => buildEventSortStats(row, listAgeNow);
+    const stats = new Map(rows.map(row => [row, buildEventSortStats(row)]));
+    const getStats = (row: EventSortRow) => stats.get(row)!;
     if (!eventsListSort) {
       return [...rows].sort((a, b) => compareEventsDefaultTriage(a, b, getStats));
     }
@@ -4417,7 +3186,7 @@ export const App: React.FC = () => {
         ? (a, b, key) => compareEventsForSort(a, b, key, getStats, listAgeNow)
         : (a, b, key) => compareEventsForSort(a, b, key, getStats),
     );
-  }, [filteredEvents, eventsListSort, listAgeNow]);
+  }, [filteredEvents, eventsListSort, eventsListSort?.key === "age" ? listAgeNow : 0]);
 
   const filteredNodes = useMemo(() => {
     const k = nameFilter.trim();
@@ -4483,6 +3252,10 @@ export const App: React.FC = () => {
     }
   }, [currentView]);
 
+  const statefulSetPods = useMemo(
+    () => indexStatefulSetPods(currentView === "statefulsets" || describeTarget?.kind === "statefulset" ? pods : []),
+    [currentView, describeTarget?.kind, pods],
+  );
   const statefulsetStsStatsByKey = useMemo(() => {
     const m = new Map<string, { owned: Pod[]; stats: ReturnType<typeof buildStatefulSetSortStats> }>();
     for (const raw of filteredStatefulSets) {
@@ -4490,11 +3263,16 @@ export const App: React.FC = () => {
       const ns = s.metadata.namespace ?? "";
       const name = s.metadata.name;
       const key = `${ns}/${name}`;
-      const owned = podsOwnedByStatefulSet(pods, name, ns);
+      const owned = statefulSetPods.get(key) ?? [];
       m.set(key, { owned, stats: buildStatefulSetSortStats(s, owned) });
     }
     return m;
-  }, [filteredStatefulSets, pods]);
+  }, [filteredStatefulSets, statefulSetPods]);
+
+  const hasNonHealthyStatefulSets = useMemo(
+    () => [...statefulsetStsStatsByKey.values()].some(row => row.stats.healthRank > 0),
+    [statefulsetStsStatsByKey],
+  );
 
   const sortedStatefulSets = useMemo(() => {
     const getStats = (row: StatefulSetRow) => {
@@ -4516,26 +3294,15 @@ export const App: React.FC = () => {
     statefulsetsListSort?.key === "age" ? listAgeNow : 0,
   ]);
 
-  const hasNonHealthyStatefulSets = useMemo(() => {
-    for (const raw of statefulsetItems) {
-      const s = raw as StatefulSetRow;
-      const ns = s.metadata.namespace ?? "";
-      const name = s.metadata.name;
-      const owned = podsOwnedByStatefulSet(pods, name, ns);
-      if (aggregatePodHealthLabel(owned) !== "健康") return true;
-    }
-    return false;
-  }, [statefulsetItems, pods]);
-
   const describeStsChildPods = useMemo(() => {
-    if (!describeTarget || describeTarget.kind !== "statefulset") return [] as Pod[];
-    return podsOwnedByStatefulSet(pods, describeTarget.name, describeTarget.namespace);
-  }, [describeTarget, pods]);
+    if (describeTarget?.kind !== "statefulset") return [];
+    return statefulSetPods.get(describeTarget.namespace + "/" + describeTarget.name) ?? [];
+  }, [describeTarget, statefulSetPods]);
 
   const ingressDescribeTroubleshoot = useMemo(() => {
     if (!describeIngressData?.view) return null;
-    return buildIngressTroubleshootFromDescribeView(describeIngressData.view, ingressAuxServices, pods);
-  }, [describeIngressData?.view, ingressAuxServices, pods]);
+    return buildIngressTroubleshootFromDescribeView(describeIngressData.view, ingressAuxServices, pods, ingressIssues);
+  }, [describeIngressData?.view, ingressAuxServices, pods, ingressIssues]);
 
   const sortedPods = useMemo(() => {
     const byAge = podsListSort?.key === "age";
@@ -4587,50 +3354,6 @@ export const App: React.FC = () => {
     () => [...selectedConfigMapKeys].filter((k) => !visibleConfigMapKeysSet.has(k)).length,
     [selectedConfigMapKeys, visibleConfigMapKeysSet],
   );
-
-  const podSortMembershipKey = useMemo(
-    () =>
-      [...filteredPods]
-        .map((p) => podTableSortRowId(p))
-        .filter(Boolean)
-        .sort()
-        .join("|"),
-    [filteredPods],
-  );
-
-  const podsSortSpecKey = podsListSort ? `${podsListSort.key}:${podsListSort.direction}` : "";
-
-  const podsSortMoveHighlight = useSortedRowPositionChangeHighlight({
-    sortedRows: sortedPods,
-    sortActive: !!podsListSort,
-    getId: podTableSortRowId,
-    membershipKey: podSortMembershipKey,
-    sortSpecKey: podsSortSpecKey,
-    viewActive: currentView === "pods",
-  });
-
-  const deploymentSortMembershipKey = useMemo(
-    () =>
-      [...filteredDeployments]
-        .map((d) => deploymentTableSortRowId(d))
-        .filter(Boolean)
-        .sort()
-        .join("|"),
-    [filteredDeployments],
-  );
-
-  const deploymentsSortSpecKey = deploymentsListSort
-    ? `${deploymentsListSort.key}:${deploymentsListSort.direction}`
-    : "";
-
-  const deploymentsSortMoveHighlight = useSortedRowPositionChangeHighlight({
-    sortedRows: sortedDeployments,
-    sortActive: !!deploymentsListSort,
-    getId: deploymentTableSortRowId,
-    membershipKey: deploymentSortMembershipKey,
-    sortSpecKey: deploymentsSortSpecKey,
-    viewActive: currentView === "deployments",
-  });
 
   const podTableTotalWidth = useMemo(
     () => LIST_SELECT_COL_WIDTH + podDataColumnsWidth,
@@ -4715,6 +3438,12 @@ export const App: React.FC = () => {
     { key: "namespace", title: "Namespace", render: (i) => (i.metadata?.namespace as string) ?? "-" },
   ];
 
+  const visibleCount = ({
+    pods: filteredPods, deployments: filteredDeployments, statefulsets: filteredStatefulSets,
+    ingresses: filteredIngresses, services: filteredServices, persistentvolumeclaims: filteredPvcs,
+    configmaps: filteredConfigMaps, secrets: filteredSecrets, events: filteredEvents, nodes: filteredNodes,
+  } as Partial<Record<ResourceKind, unknown[]>>)[currentView]?.length ?? filteredResourceItems.length;
+  const emptyFilter = !visibleCount && (nameFilter.trim() || podFilter) && syncState === "实时同步";
   return (
     <div
       style={{
@@ -4734,7 +3463,8 @@ export const App: React.FC = () => {
           key={toastMessage}
           style={{
             position: "fixed",
-            top: 56,
+            bottom: 24,
+            pointerEvents: "none",
             left: "50%",
             transform: "translateX(-50%)",
             padding: "6px 14px",
@@ -4751,7 +3481,7 @@ export const App: React.FC = () => {
           {toastMessage}
         </div>
       )}
-      {deployScaleModal && effectiveClusterId && (
+      {deployScaleModal && deployScaleModal.clusterId === effectiveClusterId && canResourceWrite && (
         <div
           role="presentation"
           style={{
@@ -4786,14 +3516,21 @@ export const App: React.FC = () => {
               调整副本数（{deployScaleModal.resource === "statefulset" ? "StatefulSet" : "Deployment"}）
             </div>
             <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", marginBottom: 10 }}>
-              {deployScaleModal.namespace}/{deployScaleModal.name} · 当前 {deployScaleModal.current}
+              目标集群：{deployScaleModal.clusterId} · {deployScaleModal.namespace}/{deployScaleModal.name} · 当前 {deployScaleModal.current}
             </div>
+            {confirmZero && <p role="alert">所有副本将停止服务，请再次确认缩容到 0。</p>}
+            <label style={{ color: "var(--wl-text-primary)", fontSize: 13 }}>操作原因（必填）
+              <textarea rows={2} maxLength={500} disabled={deployScaleSaving} value={deployScaleModal.auditReason}
+                style={{ width: "100%", marginBottom: 10, color: "inherit", background: "var(--wl-bg-input)" }}
+                onChange={e => setDeployScaleModal({ ...deployScaleModal, auditReason: e.currentTarget.value })} />
+            </label>
             <input
+              aria-label="目标副本数"
               type="number"
               min={0}
               step={1}
               value={deployScaleInput}
-              onChange={(e) => setDeployScaleInput(e.target.value)}
+              onChange={(e) => { setConfirmZero(false); setDeployScaleInput(e.target.value); }}
               disabled={deployScaleSaving}
               style={{
                 width: "100%",
@@ -4827,25 +3564,29 @@ export const App: React.FC = () => {
               </button>
               <button
                 type="button"
-                disabled={deployScaleSaving}
+                disabled={deployScaleSaving || !deployScaleModal.auditReason.trim()}
                 onClick={() => {
-                  const n = parseInt(deployScaleInput, 10);
-                  if (Number.isNaN(n) || n < 0) {
-                    setToastMessage("请输入非负整数副本数");
+                  const n = Number(deployScaleInput);
+                  if (!/^\d+$/.test(deployScaleInput) || n > 2_147_483_647) {
+                    setToastMessage("请输入 0 到 2147483647 之间的整数副本数");
+                    return;
+                  }
+                  if (n === 0 && !confirmZero) {
+                    setConfirmZero(true);
                     return;
                   }
                   setDeployScaleSaving(true);
                   const scaleFn =
                     deployScaleModal.resource === "statefulset"
                       ? scaleStatefulSet(
-                          effectiveClusterId,
+                          deployScaleModal.clusterId,
                           deployScaleModal.namespace,
                           deployScaleModal.name,
                           n,
                           deployScaleModal.auditReason,
                         )
                       : scaleDeployment(
-                          effectiveClusterId,
+                          deployScaleModal.clusterId,
                           deployScaleModal.namespace,
                           deployScaleModal.name,
                           n,
@@ -4853,9 +3594,11 @@ export const App: React.FC = () => {
                         );
                   scaleFn
                     .then((data) => {
+                      if (!isCurrentScope()) return;
                       if (deployScaleModal.resource === "statefulset") {
                         setStatefulsetItems((prev) => mergeDeploymentIntoList(prev, data));
                       } else {
+                        trackOperation(deploymentOperation("扩缩容", data));
                         setDeploymentItems((prev) => mergeDeploymentIntoList(prev, data));
                       }
                       setDeployScaleModal(null);
@@ -4877,7 +3620,7 @@ export const App: React.FC = () => {
                   fontSize: 13,
                 }}
               >
-                {deployScaleSaving ? "提交中…" : "确定"}
+                {deployScaleSaving ? "提交中…" : confirmZero ? "确认缩容至 0" : "确定"}
               </button>
             </div>
           </div>
@@ -4912,6 +3655,7 @@ export const App: React.FC = () => {
         }}
       />
       <ConfirmDialog
+        clusterId={batchConfirm?.clusterId}
         open={!!batchConfirm && canResourceWrite && batchConfirm.clusterId === effectiveClusterId}
         title={
           batchConfirm?.kind === "pods-force-delete"
@@ -4941,6 +3685,7 @@ export const App: React.FC = () => {
                     ? "删除后不可恢复；若被工作负载引用，相关应用可能启动失败或配置异常。"
                   : undefined
         }
+        listCaption={batchConfirm?.failure}
         items={batchConfirm?.keys ?? []}
         variant={batchConfirm?.kind === "deployments-restart" ? "primary" : "danger"}
         busy={batchBusy}
@@ -4951,19 +3696,21 @@ export const App: React.FC = () => {
         onConfirm={confirmBatchAction}
       />
       <ConfirmDialog
-        open={!!actionConfirm}
+        open={!!actionConfirm && actionConfirm.clusterId === effectiveClusterId && canResourceWrite}
+        clusterId={actionConfirm?.clusterId}
         title={actionConfirm?.title ?? ""}
         description={actionConfirm?.description}
         items={actionConfirm?.items ?? []}
         variant={actionConfirm?.variant ?? "danger"}
+        requireReason
         onClose={() => setActionConfirm(null)}
-        onConfirm={async () => {
+        onConfirm={async (reason) => {
           const ac = actionConfirmRef.current;
           if (!ac) return;
-          await ac.onConfirm();
+          await ac.onConfirm(reason);
         }}
       />
-      <header
+      <header className="wl-workbench-header"
         style={{
           flexShrink: 0,
           borderBottom: "1px solid var(--wl-border-subtle)",
@@ -4975,31 +3722,124 @@ export const App: React.FC = () => {
           zIndex: 2,
         }}
       >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "12px 20px",
-            flex: 1,
-            minWidth: 0,
-          }}
-        >
-          <span
-            style={{
-              padding: "2px 8px",
-              borderRadius: 999,
-              backgroundColor: "var(--wl-logo-badge-bg)",
-              color: "var(--wl-logo-badge-text)",
-              fontSize: 14,
-              fontWeight: 700,
-              letterSpacing: 0.5,
-            }}
-          >
-            Web
-          </span>
-          <span style={{ fontSize: 18, fontWeight: 600, color: "var(--wl-text-heading)" }}>Lens</span>
+        <div className="wl-product-brand" aria-label="WebLens">
+          <span className="wl-product-brand__badge">Web</span>
+          <span className="wl-product-brand__name">Lens</span>
+          {!noAuthorizedScopes && (
+            <button
+              type="button"
+              className="wl-header-settings-action"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              aria-controls="resource-sidebar"
+              aria-expanded={!sidebarCollapsed}
+              aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+              title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+            >
+              <svg className="wl-header-settings-action__icon" aria-hidden="true" viewBox="0 0 24 24"
+                fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2" y="3" width="20" height="18" rx="3" />
+                <path d="M9 3v18" />
+                <path d={sidebarCollapsed ? "m14 9 3 3-3 3" : "m17 9-3 3 3 3"} />
+              </svg>
+            </button>
+          )}
         </div>
+        {!noAuthorizedScopes && (
+          <div className="wl-scope-bar">
+            <button
+              ref={clusterScopeTriggerRef}
+              type="button"
+              className="wl-scope-trigger"
+              aria-expanded={clusterDropdownOpen}
+              title={scopeLabel}
+              onClick={openScopeMenu}
+            >
+              <span>{scopeLabel}</span>
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
+                <path d="m3 6 5 5 5-5" />
+              </svg>
+            </button>
+            {effectiveComboId && effectiveScopeAccessRole && (
+              <span
+                title={
+                  isEffectiveScopeReadOnly
+                    ? "只读角色可查看资源、Logs 与 YAML，但不能编辑、删除、重启、扩缩容或打开 Shell"
+                    : "当前作用域允许读写操作，最终仍受 Kubernetes RBAC 限制"
+                }
+                style={{
+                  display: "inline-flex",
+                  marginLeft: 8,
+                  padding: "2px 7px",
+                  borderRadius: 999,
+                  border: `1px solid ${isEffectiveScopeReadOnly ? "var(--wl-pill-info-border)" : "var(--wl-pill-success-border)"}`,
+                  background: isEffectiveScopeReadOnly ? "var(--wl-pill-info-bg)" : "var(--wl-pill-success-bg)",
+                  color: isEffectiveScopeReadOnly ? "var(--wl-pill-info-text)" : "var(--wl-pill-success-text)",
+                  fontSize: 11,
+                  fontWeight: 700,
+                }}
+              >
+                {scopeRoleLabel(effectiveScopeAccessRole)}
+              </span>
+            )}
+            {clusterDropdownOpen && (
+              <SearchableDropdownPanelPortal
+                onClose={() => setClusterDropdownOpen(false)}
+                triggerRef={clusterScopeTriggerRef}
+                minWidthPx={280}
+                panelStyle={{ width: "min(92vw, 620px)", maxWidth: "92vw" }}
+                repositionKey={`${clusterSearchKeyword}:${clusterComboDropdownFiltered.length}`}
+                autoFocusInputRef={clusterComboSearchRef}
+                autoFocusSelectAllIfNonEmpty
+              >
+                <div style={WL_SEARCHABLE_DROPDOWN_SEARCH_MARGIN_STYLE}>
+                  <ClearableSearchInput
+                    ref={clusterComboSearchRef}
+                    value={clusterSearchKeyword}
+                    onChange={setClusterSearchKeyword}
+                    placeholder="搜索 kubeconfig 文件名 / 命名空间 / 作用域别名关键字"
+                    style={{ width: "100%", boxSizing: "border-box" }}
+                    inputStyle={WL_SEARCHABLE_DROPDOWN_INPUT_STYLE}
+                  />
+                </div>
+                <div style={WL_SEARCHABLE_DROPDOWN_SCROLL_PORTAL_STYLE}>
+                  {clusterCombos.length === 0 && (
+                    <div style={{ padding: 12, fontSize: 12, color: "var(--wl-text-label)" }}>
+                      暂未添加作用域，请先在右上角「平台配置 · 集群作用域设置」中添加。
+                    </div>
+                  )}
+                  {clusterCombos.length > 0 && clusterComboDropdownFiltered.length === 0 && (
+                    <div style={{ padding: 12, fontSize: 12, color: "var(--wl-text-label)" }}>
+                      无匹配作用域，请调整关键字。
+                    </div>
+                  )}
+                  {clusterComboDropdownFiltered.map((combo) => {
+                    const cluster = clusters.find((c) => c.id === combo.clusterId);
+                    const fileName = cluster
+                      ? kubeconfigDisplayFileName(cluster.filePath)
+                      : `集群未找到：${combo.clusterId}`;
+                    const ns = combo.namespace;
+                    const name = cluster?.name ?? combo.clusterId;
+                    const right = combo.alias
+                      ? `${combo.alias} · ${name} · ${ns}`
+                      : `${name} · ${ns}`;
+                    const selected = combo.id === effectiveComboId;
+                    return (
+                      <div key={combo.id} aria-current={selected || undefined}
+                        className={`wl-scope-row wl-searchable-dropdown-row${selected ? " wl-searchable-dropdown-row--selected" : ""}`}>
+                        <span title={fileName}>{fileName}</span>
+                        <span title={right}>{right}</span>
+                        <button type="button" className="wl-scope-apply" disabled={!cluster}
+                          onClick={() => applyClusterAndNamespace(combo)}>
+                          应用
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </SearchableDropdownPanelPortal>
+            )}
+          </div>
+        )}
         <div
           className="wl-header-tray"
           style={{
@@ -5012,6 +3852,7 @@ export const App: React.FC = () => {
             padding: "8px 12px",
           }}
         >
+          <MotionToggleButton />
           <ThemeToggleButton />
           {isAdmin && (
             <>
@@ -5021,6 +3862,7 @@ export const App: React.FC = () => {
                 className="wl-header-settings-action wl-header-settings-action--soft"
                 title="权限配置"
                 aria-label="权限配置"
+                aria-expanded={accessMenuOpen}
                 onClick={() => {
                   setAccessGearSpinning(true);
                   setAccessMenuOpen((o) => !o);
@@ -5039,6 +3881,7 @@ export const App: React.FC = () => {
                 <DropdownMenuPortal
                   onClose={() => setAccessMenuOpen(false)}
                   triggerRef={accessMenuTriggerRef}
+                  surfaceClassName="wl-settings-menu"
                   align="right"
                   surfaceStyle={{ padding: 4, minWidth: 160 }}
                 >
@@ -5087,6 +3930,7 @@ export const App: React.FC = () => {
                 className="wl-header-settings-action"
                 title="平台配置"
                 aria-label="平台配置"
+                aria-expanded={platformMenuOpen}
                 onClick={() => {
                   setPlatformGearSpinning(true);
                   setPlatformMenuOpen((o) => !o);
@@ -5114,6 +3958,7 @@ export const App: React.FC = () => {
                 <DropdownMenuPortal
                   onClose={() => setPlatformMenuOpen(false)}
                   triggerRef={platformMenuTriggerRef}
+                  surfaceClassName="wl-settings-menu"
                   align="right"
                   surfaceStyle={{ padding: 4, minWidth: 180 }}
                 >
@@ -5123,11 +3968,8 @@ export const App: React.FC = () => {
                     onClick={() => {
                       setPlatformMenuOpen(false);
                       setConfigActiveTab("kubeconfig");
+                      setConfigKubeconfigDir("");
                       setConfigModalOpen(true);
-                      setConfigError(null);
-                      fetchConfig()
-                        .then((c) => setConfigKubeconfigDir(c.kubeconfigDir))
-                        .catch(() => setConfigKubeconfigDir(""));
                     }}
                     style={{
                       ...menuItemStyleForDropdown,
@@ -5139,26 +3981,21 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     className="wl-menu-item"
-                    onClick={async () => {
+                    onClick={() => {
                       setPlatformMenuOpen(false);
                       setConfigActiveTab("combos");
                       setConfigModalOpen(true);
-                      setConfigError(null);
-                      if (clusterCombos.length === 0) {
-                        setClusterCombosLoading(true);
-                      }
-                      try {
-                        const items = await fetchClusterCombos();
-                        setClusterCombos(items);
-                      } catch (e: any) {
-                        setConfigError(e?.message || "加载作用域列表失败");
-                      } finally {
-                        setClusterCombosLoading(false);
-                      }
                     }}
-                    style={menuItemStyleForDropdown}
+                    style={{
+                      ...menuItemStyleForDropdown,
+                      borderBottom: "1px solid var(--wl-border-subtle)",
+                    }}
                   >
                     集群设置
+                  </button>
+                  <button type="button" className="wl-menu-item" style={menuItemStyleForDropdown}
+                    onClick={() => { setPlatformMenuOpen(false); setAboutOpen(true); }}>
+                    关于系统
                   </button>
                 </DropdownMenuPortal>
               )}
@@ -5168,49 +4005,56 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      <AdminAccessModal
-        open={accessModalOpen}
-        initialTab={accessModalTab}
-        onClose={() => setAccessModalOpen(false)}
-        clusterCombos={clusterCombos}
-        clusters={clusters}
-      />
+      {aboutOpen && <AboutDialog onClose={() => {
+        setAboutOpen(false);
+        platformMenuTriggerRef.current?.focus({ preventScroll: true });
+      }} />}
+      {accessModalOpen && (
+        <React.Suspense fallback="正在加载权限配置…">
+          <AdminAccessModal
+            open
+            initialTab={accessModalTab}
+            onClose={() => setAccessModalOpen(false)}
+            clusterCombos={clusterCombos}
+            clusters={clusters}
+          />
+        </React.Suspense>
+      )}
 
       {configModalOpen && (
         <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            backgroundColor: "rgba(0,0,0,0.6)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 100,
-          }}
+          className="wl-platform-overlay"
+          style={{ zIndex: Z_INDEX.dropdownBackdrop - 1 }}
           onClick={() => !configSaving && setConfigModalOpen(false)}
         >
           <div
-            style={{
-              backgroundColor: "var(--wl-bg-elevated)",
-              border: "1px solid var(--wl-border-sidebar)",
-              borderRadius: 8,
-              padding: 20,
-              minWidth: 520,
-              maxWidth: "90vw",
-            }}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="wl-platform-title"
+            className={`wl-settings wl-platform wl-platform--${configActiveTab}`}
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 style={{ margin: "0 0 16px", fontSize: 16 }}>
-              平台配置 · {configActiveTab === "kubeconfig" ? "kubeconfig 存放目录" : "集群作用域设置"}
-            </h3>
+            <div className="wl-settings-heading">
+              <h3 id="wl-platform-title">
+                平台配置 · {configActiveTab === "kubeconfig" ? "kubeconfig 存放目录" : "集群作用域设置"}
+              </h3>
+              {configActiveTab === "combos" && (
+                <button type="button" disabled={configSaving} onClick={() => setConfigModalOpen(false)}>
+                  关闭
+                </button>
+              )}
+            </div>
+            {configError && <div className="wl-settings-error" role="alert">{configError}</div>}
 
             {configActiveTab === "kubeconfig" && (
               <>
-                <label style={{ display: "block", fontSize: 13, color: "var(--wl-text-label)", marginBottom: 6 }}>
+                <label htmlFor="wl-config-dir" style={{ display: "block", fontSize: 13, color: "var(--wl-text-label)", marginBottom: 6 }}>
                   kubeconfig 存放目录（仅支持绝对路径）
                 </label>
                 <input
                   type="text"
+                  id="wl-config-dir"
+                  disabled={configLoading || configSaving}
                   value={configKubeconfigDir}
                   onChange={(e) => setConfigKubeconfigDir(e.target.value)}
                   placeholder="填写绝对路径，例如 /var/lib/weblens/kubeconfigs"
@@ -5226,9 +4070,6 @@ export const App: React.FC = () => {
                     marginBottom: 12,
                   }}
                 />
-                {configError && (
-                  <div style={{ color: "#f97373", fontSize: 13, marginBottom: 12 }}>{configError}</div>
-                )}
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
                   <button
                     type="button"
@@ -5247,7 +4088,8 @@ export const App: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    disabled={configSaving}
+                    disabled={configSaving || configLoading}
+                    className="wl-settings-primary"
                     onClick={() => {
                       const dir = configKubeconfigDir.trim();
                       if (!dir) {
@@ -5272,17 +4114,8 @@ export const App: React.FC = () => {
                         })
                         .finally(() => setConfigSaving(false));
                     }}
-                    style={{
-                      padding: "6px 14px",
-                      borderRadius: 6,
-                      border: "1px solid var(--wl-border-strong)",
-                      backgroundColor: "var(--wl-bg-control)",
-                      color: "var(--wl-text-primary)",
-                      cursor: configSaving ? "not-allowed" : "pointer",
-                      fontSize: 13,
-                    }}
                   >
-                    {configSaving ? "保存中…" : "确定"}
+                    {configLoading ? "加载中…" : configSaving ? "保存中…" : "确定"}
                   </button>
                 </div>
               </>
@@ -5290,37 +4123,16 @@ export const App: React.FC = () => {
 
             {configActiveTab === "combos" && (
               <>
-                <div style={{ marginBottom: 12, fontSize: 13, color: "var(--wl-text-label)" }}>
-                  通过预设「集群 + 命名空间」作用域，简化主界面切换操作。
-                </div>
-                <div
-                  style={{
-                    borderRadius: 8,
-                    border: "1px solid var(--wl-border-sidebar)",
-                    padding: 12,
-                    marginBottom: 12,
-                    backgroundColor: "var(--wl-bg-table)",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
-                    <span style={{ fontSize: 13, color: "var(--wl-text-label)" }}>集群选择</span>
-                    <div style={{ position: "relative" }}>
+                <div className="wl-scope-form">
+                  <div className="wl-scope-fields">
+                    <span>集群选择</span>
+                    <div>
                       <button
                         ref={configClusterPickTriggerRef}
                         type="button"
+                        className="wl-cluster-pick"
+                        aria-expanded={configClusterPickOpen}
                         onClick={() => setConfigClusterPickOpen((o) => !o)}
-                        style={{
-                          padding: "6px 10px",
-                          borderRadius: 6,
-                          border: "1px solid var(--wl-border-subtle)",
-                          backgroundColor: "var(--wl-bg-elevated)",
-                          color: "var(--wl-text-primary)",
-                          fontSize: 13,
-                          minWidth: 280,
-                          maxWidth: 420,
-                          textAlign: "left",
-                          cursor: "pointer",
-                        }}
                       >
                         {(() => {
                           if (!comboClusterId) return "请选择集群";
@@ -5334,7 +4146,7 @@ export const App: React.FC = () => {
                       <SearchableDropdownPanelPortal
                         onClose={() => setConfigClusterPickOpen(false)}
                         triggerRef={configClusterPickTriggerRef}
-                        minWidthPx={360}
+                        minWidthPx={Math.min(360, window.innerWidth - 24)}
                         panelStyle={{ maxWidth: "min(92vw, 520px)" }}
                         repositionKey={`${configClusterSearchKeyword}:${configClusterPickFiltered.length}`}
                         autoFocusInputRef={configClusterSearchRef}
@@ -5398,9 +4210,11 @@ export const App: React.FC = () => {
                     >
                       {reloading ? "刷新中..." : "刷新"}
                     </button>
-                    <span style={{ fontSize: 13, color: "var(--wl-text-label)" }}>命名空间</span>
+                    <label htmlFor="wl-combo-namespace">命名空间</label>
                     <input
                       type="text"
+                      id="wl-combo-namespace"
+                      disabled={configSaving}
                       value={comboNamespace}
                       onChange={(e) => setComboNamespace(e.target.value)}
                       placeholder="请填写命名空间"
@@ -5411,14 +4225,17 @@ export const App: React.FC = () => {
                         backgroundColor: "var(--wl-bg-elevated)",
                         color: "var(--wl-text-primary)",
                         fontSize: 13,
-                        minWidth: 180,
+                        minWidth: 0,
                       }}
                     />
                     <button
                       type="button"
-                      disabled={!comboClusterId || !comboNamespace.trim()}
+                      className="wl-settings-primary"
+                      disabled={configLoading || configSaving || !comboClusterId || !comboNamespace.trim()}
                       onClick={async () => {
                         if (!comboClusterId || !comboNamespace.trim()) return;
+                        setConfigError(null);
+                        setConfigSaving(true);
                         try {
                           const list = await addClusterCombo(comboClusterId, comboNamespace.trim(), "");
                           setClusterCombos(list);
@@ -5426,35 +4243,27 @@ export const App: React.FC = () => {
                           setComboNamespace("");
                         } catch (e: any) {
                           setConfigError(e?.response?.data?.error ?? e?.message ?? "添加作用域失败");
+                        } finally {
+                          setConfigSaving(false);
                         }
-                      }}
-                      style={{
-                        padding: "6px 10px",
-                        borderRadius: 6,
-                        border: "1px solid var(--wl-border-strong)",
-                        backgroundColor:
-                          !comboClusterId || !comboNamespace.trim() ? "var(--wl-bg-table)" : "var(--wl-bg-control)",
-                        color: "var(--wl-text-primary)",
-                        cursor:
-                          !comboClusterId || !comboNamespace.trim() ? "not-allowed" : "pointer",
-                        fontSize: 13,
                       }}
                     >
                       添加
                     </button>
                   </div>
                   <div style={{ fontSize: 12, color: "var(--wl-text-muted)" }}>
-                    集群不存在或命名空间无权限时，可先通过“测试”按钮验证。
+                    将集群与命名空间组合为作用域。添加后可通过「测试」验证访问权限。
                   </div>
                 </div>
 
-                <div style={{ marginBottom: 8, display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
-                  <span style={{ fontSize: 13, color: "var(--wl-text-label)" }}>已添加作用域</span>
+                <div className="wl-settings-tools">
+                  <strong>已添加作用域</strong>
+                  <span>{configCombos.length} / {clusterCombos.length}</span>
                   <ClearableSearchInput
                     value={comboSearchKeyword}
                     onChange={setComboSearchKeyword}
                     placeholder="搜索 kubeconfig 文件名 / 命名空间 / 别名 关键字"
-                    style={{ minWidth: 220, flex: 1, maxWidth: 420 }}
+                    style={{ flex: "1 1 220px", maxWidth: 420, marginLeft: "auto" }}
                     inputStyle={{
                       padding: "4px 8px",
                       borderRadius: 6,
@@ -5466,15 +4275,7 @@ export const App: React.FC = () => {
                   />
                 </div>
 
-                <div
-                  style={{
-                    maxHeight: 260,
-                    overflow: "auto",
-                    borderRadius: 6,
-                    border: "1px solid var(--wl-border-subtle)",
-                    backgroundColor: "var(--wl-bg-table)",
-                  }}
-                >
+                <div className="wl-settings-table">
                   <table
                     style={{
                       width: "100%",
@@ -5492,175 +4293,143 @@ export const App: React.FC = () => {
                     </colgroup>
                     <thead>
                       <tr>
-                        <th style={{ ...thStyle, position: "sticky", top: 0, backgroundColor: "var(--wl-bg-table)" }}>
+                        <th style={thStyle}>
                           集群 kubeconfig
                         </th>
-                        <th style={{ ...thStyle, position: "sticky", top: 0, backgroundColor: "var(--wl-bg-table)" }}>
+                        <th style={thStyle}>
                           命名空间
                         </th>
-                        <th style={{ ...thStyle, position: "sticky", top: 0, backgroundColor: "var(--wl-bg-table)" }}>
+                        <th style={thStyle}>
                           别名
                         </th>
-                        <th style={{ ...clusterComboActionThStyle, position: "sticky", top: 0, backgroundColor: "var(--wl-bg-table)" }}>
+                        <th style={clusterComboActionThStyle}>
                           操作
                         </th>
                       </tr>
                     </thead>
                     <tbody className="wl-table-body">
-                      {clusterCombosLoading && clusterCombos.length === 0 && (
+                      {configLoading && clusterCombos.length === 0 && (
                         <tr className="wl-table-row">
                           <td colSpan={4} style={{ ...tdStyle, textAlign: "center" }}>
                             加载作用域中…
                           </td>
                         </tr>
                       )}
-                      {clusterCombos
-                          .filter((combo) => {
-                            const k = comboSearchKeyword.trim().toLowerCase();
-                            if (!k) return true;
-                            const cluster = clusters.find((c) => c.id === combo.clusterId);
-                            const fileName = cluster?.filePath.replace(/^.*[/\\]/, "") || "";
-                            const text = [
-                              cluster?.name,
-                              fileName,
-                              combo.namespace,
-                              combo.alias,
-                            ]
-                              .join(" ")
-                              .toLowerCase();
-                            return text.includes(k);
-                          })
-                          .map((combo) => {
-                            const cluster = clusters.find((c) => c.id === combo.clusterId);
-                            const fileName = cluster?.filePath.replace(/^.*[/\\]/, "") || "";
-                            const aliasDraft = comboAliasDrafts[combo.id] ?? combo.alias ?? "";
-                            return (
-                              <tr key={combo.id} className="wl-table-row">
-                                <td style={tdStyle}>
-                                  {cluster ? (
-                                    <>
-                                      <div style={clusterComboTextEllipsisStyle} title={cluster.name}>{cluster.name}</div>
-                                      <div
-                                        style={{ ...clusterComboTextEllipsisStyle, fontSize: 11, color: "var(--wl-text-muted)" }}
-                                        title={fileName}
-                                      >
-                                        {fileName}
-                                      </div>
-                                    </>
-                                  ) : (
-                                    <span style={{ color: "#f97373" }}>集群未找到：{combo.clusterId}</span>
-                                  )}
-                                </td>
-                                <td style={{ ...tdStyle, whiteSpace: "nowrap" }} title={combo.namespace}>{combo.namespace}</td>
-                                <td style={clusterComboAliasCellStyle}>
-                                  <div style={clusterComboAliasControlsStyle}>
-                                    <input
-                                      type="text"
-                                      value={aliasDraft}
-                                      onChange={(e) =>
-                                        setComboAliasDrafts((prev) => ({
-                                          ...prev,
-                                          [combo.id]: e.target.value,
-                                        }))
+                      {configCombos.map((combo) => {
+                        const cluster = clusters.find((c) => c.id === combo.clusterId);
+                        const fileName = cluster?.filePath.replace(/^.*[/\\]/, "") || "";
+                        const aliasDraft = comboAliasDrafts[combo.id] ?? combo.alias ?? "";
+                        return (
+                          <tr key={combo.id} className="wl-table-row">
+                            <td style={tdStyle}>
+                              {cluster ? (
+                                <>
+                                  <div style={clusterComboTextEllipsisStyle} title={cluster.name}>{cluster.name}</div>
+                                  <div
+                                    style={{ ...clusterComboTextEllipsisStyle, fontSize: 11, color: "var(--wl-text-muted)" }}
+                                    title={fileName}
+                                  >
+                                    {fileName}
+                                  </div>
+                                </>
+                              ) : (
+                                <span style={{ color: "#f97373" }}>集群未找到：{combo.clusterId}</span>
+                              )}
+                            </td>
+                            <td style={{ ...tdStyle, whiteSpace: "normal", overflowWrap: "anywhere" }} title={combo.namespace}>{combo.namespace}</td>
+                            <td style={clusterComboAliasCellStyle}>
+                              <div style={clusterComboAliasControlsStyle}>
+                                <input
+                                  type="text"
+                                  disabled={configSaving}
+                                  aria-label={`${combo.namespace} 的别名`}
+                                  value={aliasDraft}
+                                  onChange={(e) =>
+                                    setComboAliasDrafts((prev) => ({
+                                      ...prev,
+                                      [combo.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="可选：为作用域起个别名"
+                                  style={clusterComboAliasInputStyle}
+                                />
+                                <button
+                                  type="button"
+                                  aria-label={`保存别名 ${combo.namespace}`}
+                                  title="保存别名"
+                                  disabled={configSaving || configLoading}
+                                  onClick={() => void saveComboAlias(combo.id, aliasDraft.trim())}
+                                  style={clusterComboAliasButtonStyle}
+                                >
+                                  保存
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`清除别名 ${combo.namespace}`}
+                                  title="清除别名"
+                                  disabled={configSaving || configLoading}
+                                  onClick={() => void saveComboAlias(combo.id, "")}
+                                  style={clusterComboAliasButtonStyle}
+                                >
+                                  清除
+                                </button>
+                              </div>
+                            </td>
+                            <td style={clusterComboActionTdStyle}>
+                              <div style={clusterComboActionButtonsStyle}>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      const res = await testClusterCombo(combo.id);
+                                      if (res.ok) {
+                                        setToastMessage("测试通过，作用域可用");
+                                      } else {
+                                        setToastMessage(
+                                          `作用域不可用，请删除后重新添加：${res.error || ""}`,
+                                        );
                                       }
-                                      placeholder="可选：为作用域起个别名"
-                                      style={clusterComboAliasInputStyle}
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        try {
-                                          const list = await updateClusterComboAlias(combo.id, aliasDraft.trim());
-                                          setClusterCombos(list);
-                                          setToastMessage("别名已保存");
-                                        } catch (e: any) {
-                                          setConfigError(
-                                            e?.response?.data?.error ?? e?.message ?? "保存别名失败",
-                                          );
-                                        }
-                                      }}
-                                      style={clusterComboAliasButtonStyle}
-                                    >
-                                      ✓
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        try {
-                                          const list = await updateClusterComboAlias(combo.id, "");
-                                          setClusterCombos(list);
-                                          setComboAliasDrafts((prev) => {
-                                            const next = { ...prev };
-                                            delete next[combo.id];
-                                            return next;
-                                          });
-                                          setToastMessage("别名已清除");
-                                        } catch (e: any) {
-                                          setConfigError(
-                                            e?.response?.data?.error ?? e?.message ?? "清除别名失败",
-                                          );
-                                        }
-                                      }}
-                                      style={clusterComboAliasButtonStyle}
-                                    >
-                                      ✕
-                                    </button>
-                                  </div>
-                                </td>
-                                <td style={clusterComboActionTdStyle}>
-                                  <div style={clusterComboActionButtonsStyle}>
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        try {
-                                          const res = await testClusterCombo(combo.id);
-                                          if (res.ok) {
-                                            setToastMessage("测试通过，作用域可用");
-                                          } else {
-                                            setToastMessage(
-                                              `作用域不可用，请删除后重新添加：${res.error || ""}`,
-                                            );
-                                          }
-                                        } catch (e: any) {
-                                          setToastMessage(
-                                            `作用域不可用，请删除后重新添加：${
-                                              e?.response?.data?.error ?? e?.message ?? ""
-                                            }`,
-                                          );
-                                        }
-                                      }}
-                                      style={clusterComboActionButtonStyle}
-                                    >
-                                      测试
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        try {
-                                          const list = await deleteClusterComboApi(combo.id);
-                                          setClusterCombos(list);
-                                          setToastMessage("作用域已删除");
-                                        } catch (e: any) {
-                                          setToastMessage(
-                                            `删除失败：${
-                                              e?.response?.data?.error ?? e?.message ?? "未知错误"
-                                            }`,
-                                          );
-                                        }
-                                      }}
-                                      style={clusterComboActionButtonStyle}
-                                    >
-                                      删除
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                      {!clusterCombosLoading && clusterCombos.length === 0 && (
+                                    } catch (e: any) {
+                                      setToastMessage(
+                                        `作用域不可用，请删除后重新添加：${
+                                          e?.response?.data?.error ?? e?.message ?? ""
+                                        }`,
+                                      );
+                                    }
+                                  }}
+                                  style={clusterComboActionButtonStyle}
+                                >
+                                  测试
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={configLoading || configSaving}
+                                  onClick={async () => {
+                                    setConfigError(null);
+                                    setConfigSaving(true);
+                                    try {
+                                      const list = await deleteClusterComboApi(combo.id);
+                                      setClusterCombos(list);
+                                      setToastMessage("作用域已删除");
+                                    } catch (e: any) {
+                                      setConfigError(e?.response?.data?.error ?? e?.message ?? "删除失败");
+                                    } finally {
+                                      setConfigSaving(false);
+                                    }
+                                  }}
+                                  style={{ ...clusterComboActionButtonStyle, color: "var(--wl-pill-danger-text)" }}
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {!configLoading && configCombos.length === 0 && (
                         <tr className="wl-table-row">
                           <td colSpan={4} style={{ ...tdStyle, textAlign: "center" }}>
-                            暂未添加任何作用域
+                            {clusterCombos.length ? "没有匹配的作用域" : "暂未添加任何作用域"}
                           </td>
                         </tr>
                       )}
@@ -5710,33 +4479,19 @@ export const App: React.FC = () => {
       ) : (
       <>
       <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
-        {/* 左侧边栏：全宽导航 + 右缘中部绝对定位凸耳把手；收起时仅窄槽+工作区底，无整列侧栏色条 */}
-        <div
-          className="wl-sidebar-rail"
-          data-collapsed={sidebarCollapsed ? "true" : "false"}
-        >
+        <div id="resource-sidebar" className="wl-sidebar-rail" data-collapsed={sidebarCollapsed}>
           <div className="wl-sidebar-rail__nav" aria-hidden={sidebarCollapsed}>
-            <Sidebar currentView={currentView} onSelect={setCurrentView} edge="rail" />
+            <Sidebar currentView={currentView} onSelect={(view) => navigate(view, null)} edge="rail" />
           </div>
-          <button
-            type="button"
-            className="wl-sidebar-grip"
-            onClick={() => setSidebarCollapsed((v) => !v)}
-            aria-expanded={!sidebarCollapsed}
-            aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
-          >
-            <span className="wl-sidebar-grip__chevron" aria-hidden>
-              {"<"}
-            </span>
-          </button>
         </div>
 
-        <main
+        <ListAgeProvider clock={serverClockSnapshot} now={appTick ? listAgeNow : undefined} active={listAgeTickActive}>
+        <main className="wl-workbench"
           style={{
             flex: 1,
             minWidth: 0,
             minHeight: 0,
-            padding: 20,
+            padding: "12px var(--wl-list-inset) 20px",
             position: "relative",
             zIndex: 1,
             pointerEvents: "auto",
@@ -5745,9 +4500,7 @@ export const App: React.FC = () => {
             overflow: "hidden",
           }}
         >
-          {/* 顶部固定的“集群与命名空间”区 */}
-          <div style={{ flexShrink: 0, marginBottom: 12 }}>
-            <h2 style={{ fontSize: 16, margin: 0, marginBottom: 8 }}>集群与命名空间</h2>
+          <div style={{ flexShrink: 0 }}>
             {loading && <div>加载中...</div>}
             {error &&
               !(currentView === "nodes" && nodesPermissionDenied) && (
@@ -5756,222 +4509,29 @@ export const App: React.FC = () => {
             {!loading && !error && clusters.length === 0 && (
               <div>未发现任何集群，请检查 kubeconfig 目录配置。</div>
             )}
-            {!loading && clusters.length > 0 && (
+            {!loading && clusters.length > 0 && activeClusterId && (
               <>
-                {/* 作用域选择：选中预设的「集群 + 命名空间」 */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "flex-start",
-                    gap: 8,
-                    marginBottom: 8,
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <span style={{ fontSize: 14, color: "var(--wl-text-label)" }}>作用域选择：</span>
-                  <div style={{ position: "relative" }}>
-                    <button
-                      ref={clusterScopeTriggerRef}
-                      type="button"
-                      onClick={() => setClusterDropdownOpen((o) => !o)}
-                      style={{
-                        padding: "6px 12px",
-                        borderRadius: 6,
-                        border: "1px solid var(--wl-border-subtle)",
-                        backgroundColor: "var(--wl-bg-elevated)",
-                        color: "var(--wl-text-primary)",
-                        fontSize: 13,
-                        minWidth: 260,
-                        textAlign: "left",
-                        cursor: "pointer",
-                      }}
-                    >
-                      {activeComboId
-                        ? (() => {
-                            const combo = clusterCombos.find((c) => c.id === activeComboId);
-                            if (!combo) return "请选择作用域";
-                            const cluster = clusters.find((cl) => cl.id === combo.clusterId);
-                            const name = cluster?.name ?? combo.clusterId;
-                            const ns = combo.namespace;
-                            return combo.alias ? `${combo.alias}（${name} · ${ns}）` : `${name} · ${ns}`;
-                          })()
-                        : "请选择作用域"}
-                    </button>
-                    {clusterDropdownOpen && (
-                    <SearchableDropdownPanelPortal
-                      onClose={() => setClusterDropdownOpen(false)}
-                      triggerRef={clusterScopeTriggerRef}
-                      minWidthPx={320}
-                      panelStyle={{ maxWidth: "min(92vw, 520px)" }}
-                      repositionKey={`${clusterSearchKeyword}:${clusterComboDropdownFiltered.length}`}
-                      autoFocusInputRef={clusterComboSearchRef}
-                      autoFocusSelectAllIfNonEmpty
-                    >
-                      <div style={WL_SEARCHABLE_DROPDOWN_SEARCH_MARGIN_STYLE}>
-                        <ClearableSearchInput
-                          ref={clusterComboSearchRef}
-                          value={clusterSearchKeyword}
-                          onChange={setClusterSearchKeyword}
-                          placeholder="搜索 kubeconfig 文件名 / 命名空间 / 作用域别名关键字"
-                          style={{ width: "100%", boxSizing: "border-box" }}
-                          inputStyle={WL_SEARCHABLE_DROPDOWN_INPUT_STYLE}
-                        />
-                      </div>
-                      <div style={WL_SEARCHABLE_DROPDOWN_SCROLL_PORTAL_STYLE}>
-                        {clusterCombos.length === 0 && (
-                          <div style={{ padding: 12, fontSize: 12, color: "var(--wl-text-label)" }}>
-                            暂未添加作用域，请先在右上角「平台配置 · 集群作用域设置」中添加。
-                          </div>
-                        )}
-                        {clusterCombos.length > 0 && clusterComboDropdownFiltered.length === 0 && (
-                          <div style={{ padding: 12, fontSize: 12, color: "var(--wl-text-label)" }}>
-                            无匹配作用域，请调整关键字。
-                          </div>
-                        )}
-                        {clusterComboDropdownFiltered.map((combo, idx, arr) => {
-                          const cluster = clusters.find((c) => c.id === combo.clusterId);
-                          const fileName = cluster
-                            ? kubeconfigDisplayFileName(cluster.filePath)
-                            : `集群未找到：${combo.clusterId}`;
-                          const ns = combo.namespace;
-                          const name = cluster?.name ?? combo.clusterId;
-                          const right = combo.alias
-                            ? `${combo.alias} · ${name} · ${ns}`
-                            : `${name} · ${ns}`;
-                          return (
-                            <SearchableDropdownTwoColumnRow
-                              key={combo.id}
-                              left={fileName}
-                              right={right}
-                              selected={combo.id === activeComboId}
-                              borderBottom={idx < arr.length - 1}
-                              onClick={() => {
-                                setActiveComboId(combo.id);
-                                setClusterDropdownOpen(false);
-                                setClusterSearchKeyword("");
-                              }}
-                            />
-                          );
-                        })}
-                      </div>
-                    </SearchableDropdownPanelPortal>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={applyClusterAndNamespace}
-                    style={{
-                      padding: "6px 12px",
-                      borderRadius: 6,
-                      border: "1px solid var(--wl-border-strong)",
-                      backgroundColor: "var(--wl-bg-control)",
-                      color: "var(--wl-text-primary)",
-                      cursor: !activeComboId ? "not-allowed" : "pointer",
-                      fontSize: 13,
-                    }}
-                    title="点击后，选中的作用域才会真正生效"
-                    disabled={!activeComboId}
-                  >
-                    应用
-                  </button>
-                  <button
-                    type="button"
-                    onClick={reloadClusters}
-                    disabled={reloading}
-                    style={{
-                      padding: "6px 10px",
-                      borderRadius: 6,
-                      border: "1px solid var(--wl-border-subtle)",
-                      backgroundColor: reloading ? "var(--wl-bg-button-disabled)" : "var(--wl-bg-elevated)",
-                      color: "var(--wl-text-primary)",
-                      cursor: reloading ? "not-allowed" : "pointer",
-                      fontSize: 13,
-                    }}
-                    title="当 kubeconfig 目录增删改后，点击手动刷新"
-                  >
-                    {reloading ? "刷新中..." : "刷新集群列表"}
-                  </button>
-                </div>
-
-                <div style={{ fontSize: 12, color: "var(--wl-text-muted)", marginBottom: 12 }}>
-                  集群与命名空间 · 当前：
-                  {effectiveComboId
-                    ? (() => {
-                        const combo = clusterCombos.find((c) => c.id === effectiveComboId);
-                        if (!combo) return "未应用";
-                        const cluster = clusters.find((c) => c.id === combo.clusterId);
-                        const name = cluster?.name ?? combo.clusterId;
-                        const ns = combo.namespace;
-                        return combo.alias ? `${combo.alias}（${name} · ${ns}）` : `${name} · ${ns}`;
-                      })()
-                    : "未应用"}
-                  {" "}（仅点击「应用」后才生效）
-                  {effectiveComboId && effectiveScopeAccessRole && (
-                    <span
-                      title={
-                        isEffectiveScopeReadOnly
-                          ? "只读角色可查看资源、Logs 与 YAML，但不能编辑、删除、重启、扩缩容或打开 Shell"
-                          : "当前作用域允许读写操作，最终仍受 Kubernetes RBAC 限制"
-                      }
-                      style={{
-                        display: "inline-flex",
-                        marginLeft: 8,
-                        padding: "2px 7px",
-                        borderRadius: 999,
-                        border: `1px solid ${isEffectiveScopeReadOnly ? "var(--wl-pill-info-border)" : "var(--wl-pill-success-border)"}`,
-                        background: isEffectiveScopeReadOnly ? "var(--wl-pill-info-bg)" : "var(--wl-pill-success-bg)",
-                        color: isEffectiveScopeReadOnly ? "var(--wl-pill-info-text)" : "var(--wl-pill-success-text)",
-                        fontSize: 11,
-                        fontWeight: 700,
-                      }}
-                    >
-                      {scopeRoleLabel(effectiveScopeAccessRole)}
-                    </span>
-                  )}
-                </div>
-
                 <div
                   style={{
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    gap: 12,
+                    gap: 8,
                     marginBottom: 8,
                     flexWrap: "wrap",
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                    <h3 style={{ fontSize: 15, margin: 0 }}>
-                      {viewTitle[currentView]}
-                      {currentView !== "nodes" && (
-                        effectiveNamespace && effectiveNamespace !== ""
-                          ? ` · ${effectiveNamespace}`
-                          : " · 所有命名空间"
-                      )}{" "}
-                      /{" "}
-                      {currentView === "pods"
-                        ? filteredPods.length
-                        : currentView === "deployments"
-                          ? filteredDeployments.length
-                          : currentView === "statefulsets"
-                            ? filteredStatefulSets.length
-                            : currentView === "ingresses"
-                              ? filteredIngresses.length
-                              : currentView === "services"
-                                ? filteredServices.length
-                                : currentView === "persistentvolumeclaims"
-                                  ? filteredPvcs.length
-                                  : currentView === "configmaps"
-                                    ? filteredConfigMaps.length
-                                  : currentView === "secrets"
-                                    ? filteredSecrets.length
-                                  : currentView === "events"
-                                    ? filteredEvents.length
-                                    : currentView === "nodes"
-                                      ? filteredNodes.length
-                                      : filteredResourceItems.length}
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <h3 className="wl-resource-title">
+                      <strong>{viewTitle[currentView]}</strong>
+                      {currentView !== "nodes" && <span>· {effectiveNamespace || "所有命名空间"}</span>}
+                      <span className="wl-resource-count">{visibleCount}</span>
                     </h3>
+                    {effectiveClusterId && <span role="status" className="wl-sync">
+                      {syncState === "实时同步" && <span>● </span>}{syncState}
+                      {syncState === "正在重连" && lastSync && ` · 上次连接 ${new Date(lastSync).toLocaleTimeString()}`}
+                    </span>}
+                    {activeSort?.active && <ResourceJumpChip label="恢复默认排序" onClick={activeSort.reset} />}
                     {(currentView === "pods" ||
                       currentView === "deployments" ||
                       currentView === "statefulsets" ||
@@ -5988,41 +4548,33 @@ export const App: React.FC = () => {
                           setToastMessage("正在刷新列表...");
                           if (currentView === "pods") {
                             podsManualRefreshToastRef.current = true;
-                            setPodsListSort(null);
                             setSelectedPodKeys(new Set());
                             setPodsListNonce((n) => n + 1);
                           } else if (currentView === "deployments") {
                             deploymentsManualRefreshToastRef.current = true;
-                            setDeploymentsListSort(null);
                             setSelectedDeploymentKeys(new Set());
                             setDeploymentsListNonce((n) => n + 1);
                           } else if (currentView === "statefulsets") {
                             statefulsetsManualRefreshToastRef.current = true;
-                            setStatefulsetsListSort(null);
                             setStatefulsetsListNonce((n) => n + 1);
                           } else if (currentView === "ingresses") {
                             ingressesManualRefreshToastRef.current = true;
-                            setIngressesListSort(null);
                             setIngressesListNonce((n) => n + 1);
+                            setPodsListNonce((n) => n + 1);
                           } else if (currentView === "services") {
                             servicesManualRefreshToastRef.current = true;
-                            setServicesListSort(null);
                             setServicesListNonce((n) => n + 1);
                           } else if (currentView === "persistentvolumeclaims") {
                             pvcsManualRefreshToastRef.current = true;
-                            setPvcsListSort(null);
                             setPvcsListNonce((n) => n + 1);
                           } else if (currentView === "configmaps") {
                             configMapsManualRefreshToastRef.current = true;
-                            setConfigMapsListSort(null);
                             setSelectedConfigMapKeys(new Set());
                             setConfigMapsListNonce((n) => n + 1);
                           } else if (currentView === "secrets") {
-                            setSecretsListSort(null);
                             setSecretsListNonce((n) => n + 1);
                           } else if (currentView === "events") {
                             eventsManualRefreshToastRef.current = true;
-                            setEventsListSort(null);
                             setEventsListNonce((n) => n + 1);
                           } else if (currentView === "nodes") {
                             if (effectiveClusterId) {
@@ -6031,21 +4583,16 @@ export const App: React.FC = () => {
                             setNodesAccessDenied(false);
                             setNodesAccessTechnicalSummary(null);
                             nodesManualRefreshToastRef.current = true;
-                            setNodesListSort(null);
                             setNodesListNonce((n) => n + 1);
                           }
                         }}
-                        style={{
-                          padding: "4px 10px",
-                          borderRadius: 6,
-                          border: "1px solid var(--wl-border-strong)",
-                          backgroundColor: "var(--wl-bg-control)",
-                          color: "var(--wl-text-primary)",
-                          cursor: "pointer",
-                          fontSize: 12,
-                        }}
+                        className="wl-refresh"
                         title="仅重新拉取当前列表，不影响另一资源类型的缓存"
                       >
+                        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none"
+                          stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M21 4v6h-6M21 10a9 9 0 1 0 0 5" />
+                        </svg>
                         刷新列表
                       </button>
                     )}
@@ -6057,6 +4604,9 @@ export const App: React.FC = () => {
                             <span className="wl-bulk-action-bar__hint">
                               {" "}
                               （其中 {podSelectedNotVisibleCount} 项当前未显示）
+                            <ResourceJumpChip label="仅保留可见项" onClick={() => setSelectedPodKeys(
+                                new Set([...selectedPodKeys].filter((key) => visiblePodKeysSet.has(key))),
+                              )} />
                             </span>
                           )}
                         </span>
@@ -6100,6 +4650,9 @@ export const App: React.FC = () => {
                             <span className="wl-bulk-action-bar__hint">
                               {" "}
                               （其中 {deploymentSelectedNotVisibleCount} 项当前未显示）
+                            <ResourceJumpChip label="仅保留可见项" onClick={() => setSelectedDeploymentKeys(
+                                new Set([...selectedDeploymentKeys].filter((key) => visibleDeploymentKeysSet.has(key))),
+                              )} />
                             </span>
                           )}
                         </span>
@@ -6154,6 +4707,9 @@ export const App: React.FC = () => {
                             <span className="wl-bulk-action-bar__hint">
                               {" "}
                               （其中 {configMapSelectedNotVisibleCount} 项当前未显示）
+                            <ResourceJumpChip label="仅保留可见项" onClick={() => setSelectedConfigMapKeys(
+                                new Set([...selectedConfigMapKeys].filter((key) => visibleConfigMapKeysSet.has(key))),
+                              )} />
                             </span>
                           )}
                         </span>
@@ -6222,74 +4778,51 @@ export const App: React.FC = () => {
                         currentView === "persistentvolumeclaims" ||
                         currentView === "configmaps" ||
                         currentView === "events") &&
-                      showServerClockSkewHint && (
-                        <span
-                          className="wl-list-inline-warn-accent"
-                          title={`本地与服务端时间偏差约 ${Math.abs(serverClockSkewMs)}ms`}
-                        >
-                          <span aria-hidden style={{ fontSize: 13, lineHeight: 1 }}>
-                            ⏱
-                          </span>
-                          本地时间与集群时间存在偏差，Age 已按服务端时间校准
-                        </span>
-                      )}
-                    {!applyingSelection && currentView === "pods" && hasNonHealthyPods && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在非“健康”状态的 Pod，可按状态标签排序快速定位。
-                      </span>
+                      <ClockSkewHint />}
+                    {!applyingSelection && currentView === "pods" && hasNonHealthyPods && sortAlert(
+                      "当前范围内存在非“健康”状态的 Pod，点击此处或「状态标签」列可将异常排在最前。",
+                      () => setPodsListSort({ key: "health", direction: "desc" }),
                     )}
-                    {!applyingSelection && currentView === "statefulsets" && hasNonHealthyStatefulSets && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在异常 StatefulSet，请重点关注实例健康状态与存储情况。
-                      </span>
+                    {!applyingSelection && currentView === "statefulsets" && hasNonHealthyStatefulSets && sortAlert(
+                      "当前范围内存在异常 StatefulSet，点击此处或「状态标签」列优先查看异常实例。",
+                      () => setStatefulsetsListSort({ key: "health", direction: "desc" }),
                     )}
-                    {!applyingSelection && currentView === "ingresses" && hasNonHealthyIngresses && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在非健康 Ingress，可按「状态」列排序；展开行查看规则与后端，并可跳转 Service / Pods。
-                      </span>
+                    {!applyingSelection && currentView === "ingresses" && hasNonHealthyIngresses && sortAlert(
+                      "当前范围内存在非健康 Ingress，点击此处或「状态」列优先查看异常后端。",
+                      () => setIngressesListSort({ key: "health", direction: "desc" }),
                     )}
-                    {!applyingSelection && currentView === "events" && hasWarningEvents && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在 Warning 事件，已按「Warning 优先、最近发生优先」排序；可点击关联对象跳转排障。
-                      </span>
+                    {!applyingSelection && currentView === "events" && hasWarningEvents && sortAlert(
+                      "当前范围内存在 Warning 事件，点击此处或「Type」列优先查看警告。",
+                      () => setEventsListSort({ key: "type", direction: "asc" }),
                     )}
-                    {!applyingSelection && currentView === "persistentvolumeclaims" && hasRiskyPvcs && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在未就绪或异常的 PVC，可按「状态」排序后点击 Name 打开 Describe 核对绑定与关联 Pod。
-                      </span>
+                    {!applyingSelection && currentView === "persistentvolumeclaims" && hasRiskyPvcs && sortAlert(
+                      "当前范围内存在未就绪或异常的 PVC，点击此处或「Status」列优先查看异常卷声明。",
+                      () => setPvcsListSort({ key: "status", direction: "desc" }),
                     )}
-                    {!applyingSelection && currentView === "configmaps" && hasRiskyConfigMaps && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在未引用、空配置、超大或疑似敏感 ConfigMap，可按「风险」排序并点击 Name 查看影响范围。
-                      </span>
+                    {!applyingSelection && currentView === "configmaps" && hasRiskyConfigMaps && sortAlert(
+                      "当前范围内存在有风险的 ConfigMap，点击此处或「风险」列优先查看高风险配置。",
+                      () => setConfigMapsListSort({ key: "risk", direction: "desc" }),
                     )}
-                    {!applyingSelection && currentView === "services" && hasRiskyServices && (
-                      <span className="wl-list-inline-alert">
-                        <span aria-hidden style={{ fontSize: 14, lineHeight: 1 }}>
-                          ⚠
-                        </span>
-                        当前范围内存在警告或严重级 Service，请查看 Endpoints/状态列并展开核对端口与后端。
-                      </span>
+                    {!applyingSelection && currentView === "services" && hasRiskyServices && sortAlert(
+                      "当前范围内存在警告或严重级 Service，点击此处或「状态」列优先查看异常服务。",
+                      () => setServicesListSort({ key: "health", direction: "desc" }),
                     )}
                   </div>
+                  {trail.map((entry, index) => (
+                    <ResourceJumpChip key={index} label={`← ${viewTitle[entry.view]}`} title="返回排障位置" onClick={() => returnTo(index)} />
+                  ))}
+                  {exactTarget && <ResourceJumpChip label={`定位：${exactTarget.namespace}/${exactTarget.name} ×`}
+                    title="清除精确定位" onClick={() => setExactTarget(null)} />}
+                  {currentView === "pods" && podFilter && (
+                    <button
+                      type="button"
+                      style={{ color: "var(--wl-text-primary)", background: "var(--wl-bg-elevated)", border: "1px solid var(--wl-border-subtle)", borderRadius: 6, cursor: "pointer", overflowWrap: "anywhere" }}
+                      title="清除关联筛选"
+                      onClick={() => setPodFilter(null)}
+                    >
+                      {"ownerUids" in podFilter ? podFilter.workload : "Service"}：{podFilter.namespace}/{"ownerUids" in podFilter ? podFilter.name : podFilter.serviceName} ×
+                    </button>
+                  )}
                   <ClearableSearchInput
                     value={nameFilter}
                     onChange={setNameFilter}
@@ -6308,9 +4841,10 @@ export const App: React.FC = () => {
                               ? "按 Node 名称过滤"
                               : "按 Name 关键字过滤"
                     }
-                    style={{ minWidth: 160 }}
+                    className="wl-list-search"
+                    style={{ flex: "1 0 160px", maxWidth: "min(100%, 260px)" }}
                     inputStyle={{
-                      padding: "4px 8px",
+                      padding: "7px 8px 7px 30px",
                       borderRadius: 6,
                       border: "1px solid var(--wl-border-subtle)",
                       backgroundColor: "var(--wl-bg-table)",
@@ -6323,1933 +4857,84 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          <div
+          {visibleTasks.length > 0 && <OperationProgress tasks={visibleTasks}
+            rows={operationRows} synced={syncState === "实时同步"}
+            clear={() => setOperations(prev => prev.filter(task => taskView(task) !== currentView))}
+            locate={task => navigate(currentView, { name: task.name, namespace: task.namespace, uid: task.uid })} />}
+          {exactTarget && syncState === "实时同步" && !applyingSelection &&
+            !locate(targetRows, exactTarget).length && (
+              <div className="wl-context">
+                {exactTarget.uid && locate(targetRows, { ...exactTarget, uid: undefined }).length
+                  ? <>原实例已被替换。<ResourceJumpChip label="查看当前同名资源" onClick={() => setExactTarget({ ...exactTarget, uid: undefined })} /></>
+                  : "当前列表未找到目标资源，可能已删除。"}
+              </div>
+            )}
+          <div ref={listPane} className={activeClusterId ? "wl-list-pane" : undefined}
             style={{
-              flex: 1,
+              flex: activeClusterId ? "0 1 auto" : 1,
               minHeight: 0,
               overflowY: "auto",
               overflowX: "auto",
             }}
           >
+            {!loading && !error && clusters.length > 0 && !activeClusterId && (
+              <QuickStart openScopeMenu={openScopeMenu} />
+            )}
+            <React.Suspense fallback="正在加载资源列表…">
             {!loading && clusters.length > 0 && activeClusterId && (
-              currentView === "pods" ? (
-                <>
-                  <table
-                    style={{
-                      width: podTableTotalWidth,
-                      minWidth: "100%",
-                      borderCollapse: "collapse",
-                      backgroundColor: "var(--wl-bg-table)",
-                      tableLayout: "fixed",
-                    }}
-                  >
-                    <colgroup>
-                      <col style={{ width: LIST_SELECT_COL_WIDTH }} />
-                      {POD_COLUMN_KEYS.map((key) => (
-                        <col key={key} style={{ width: podColumnWidths[key] ?? POD_COLUMN_DEFAULTS[key] }} />
-                      ))}
-                    </colgroup>
-                    <thead>
-                      <tr>
-                        <SelectionHeaderCell thBase={thStyle} width={LIST_SELECT_COL_WIDTH}>
-                          <input
-                            disabled={!canResourceWrite}
-                            style={{ visibility: canResourceWrite ? "visible" : "hidden" }}
-                            ref={podTableHeaderSelectRef}
-                            type="checkbox"
-                            aria-label="全选当前可见 Pod"
-                            onChange={() => {
-                              const vis = sortedPods.map((p) =>
-                                nsNameRowKey(p.metadata.namespace, p.metadata.name),
-                              );
-                              setSelectedPodKeys((prev) => {
-                                const next = new Set(prev);
-                                const allOn = vis.length > 0 && vis.every((k) => next.has(k));
-                                if (allOn) vis.forEach((k) => next.delete(k));
-                                else vis.forEach((k) => next.add(k));
-                                return next;
-                              });
-                            }}
-                          />
-                        </SelectionHeaderCell>
-                        {(
-                          ["Name", "Namespace", "Node", "存活时间", "状态标签", "Status", "Restarts", "容器数", "操作"] as const
-                        ).map((label, i) => {
-                          const key = POD_COLUMN_KEYS[i];
-                          const w = podColumnWidths[key] ?? POD_COLUMN_DEFAULTS[key];
-                          return (
-                            <ResizableTh
-                              key={key}
-                              label={label}
-                              sortTrailing={
-                                isPodSortableColumnKey(key) ? (
-                                  <ResourceSortArrows
-                                    activeDirection={podsListSort?.key === key ? podsListSort.direction : null}
-                                    onPickAsc={() => setPodsListSort({ key, direction: "asc" })}
-                                    onPickDesc={() => setPodsListSort({ key, direction: "desc" })}
-                                  />
-                                ) : undefined
-                              }
-                              width={w}
-                              thBase={thStyle}
-                              onResizeStart={beginResizePod(key)}
-                            />
-                          );
-                        })}
-                      </tr>
-                    </thead>
-                    <tbody className="wl-table-body">
-                      {sortedPods.map((p) => {
-                        const { text: statusText, restarts } = getPodStatusInfo(p);
-                        const node = p.spec?.nodeName ?? "-";
-                        const age = formatAgeFromMetadata(p.metadata, listAgeNow);
-                        if (
-                          typeof localStorage !== "undefined" &&
-                          localStorage.getItem("weblens_debug_pod_age") === "1"
-                        ) {
-                          const u = p.metadata.uid;
-                          if (u && !loggedPodAgeRowByUid.has(u)) {
-                            loggedPodAgeRowByUid.add(u);
-                            // eslint-disable-next-line no-console
-                            console.debug("[weblens pod row first render]", {
-                              name: p.metadata.name,
-                              uid: u,
-                              eventHint: "pods-table",
-                              creationTimestamp: readCreationTimestampFromMetadata(p.metadata),
-                              ageLabel: age,
-                            });
-                          }
-                        }
-                        const containerCount = getPodContainerNames(p).length;
-                        const menuKey = `${p.metadata.namespace}/${p.metadata.name}`;
-                        const containers = getPodContainerNames(p);
-                        const isMenuOpen = podMenuOpenKey === menuKey;
-                        const baseCellStyle: React.CSSProperties = {
-                          ...tdStyle,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                          maxWidth: 0,
-                        };
-                        const baseCellNoWrap: React.CSSProperties = baseCellStyle;
-
-                        const healthLabel = p.healthLabel || "健康";
-                        const reasonsText = (p.healthReasons || []).join("；");
-                        const podRowSelectKey = nsNameRowKey(p.metadata.namespace, p.metadata.name);
-                          return (
-                          <tr
-                            key={p.metadata.uid}
-                            className={`wl-table-row${
-                              podsSortMoveHighlight.has(p.metadata.uid) ? " wl-row-sort-position-changed" : ""
-                            }${isMenuOpen ? " wl-table-row--menu-open" : ""}`}
-                          >
-                            <td
-                              style={{ ...tdStyle, width: LIST_SELECT_COL_WIDTH, textAlign: "center" }}
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <input
-                                disabled={!canResourceWrite}
-                                style={{ visibility: canResourceWrite ? "visible" : "hidden" }}
-                                type="checkbox"
-                                checked={selectedPodKeys.has(podRowSelectKey)}
-                                aria-label={`选择 Pod ${podRowSelectKey}`}
-                                onChange={(e) => {
-                                  e.stopPropagation();
-                                  const on = e.target.checked;
-                                  setSelectedPodKeys((prev) => {
-                                    const next = new Set(prev);
-                                    if (on) next.add(podRowSelectKey);
-                                    else next.delete(podRowSelectKey);
-                                    return next;
-                                  });
-                                }}
-                              />
-                            </td>
-                            <td style={baseCellNoWrap} title={p.metadata.name}>
-                              <span className="wl-table-hover-copy">
-                                <span className="wl-table-hover-copy__main">
-                                  <button
-                                    type="button"
-                                    className="wl-table-hover-copy__truncate"
-                                    onClick={() => openDescribeForPod(p)}
-                                    style={{
-                                      padding: 0,
-                                      margin: 0,
-                                      border: "none",
-                                      background: "none",
-                                      color: "inherit",
-                                      cursor: "pointer",
-                                    }}
-                                  >
-                                    {p.metadata.name}
-                                  </button>
-                                </span>
-                                <button
-                                  type="button"
-                                  className="wl-table-hover-copy__btn"
-                                  onClick={() => copyName(p.metadata.name)}
-                                  title="复制 Pod 名称"
-                                  aria-label={`复制 Pod 名称：${p.metadata.name}`}
-                                >
-                                  <CopyIcon />
-                                </button>
-                              </span>
-                            </td>
-                            <td style={baseCellNoWrap} title={p.metadata.namespace}>{p.metadata.namespace}</td>
-                            <td style={baseCellNoWrap} title={node}>{node}</td>
-                            <td style={baseCellNoWrap} title={age}>{age}</td>
-                            <td style={baseCellNoWrap}>
-                              <PodHealthPill label={healthLabel} title={reasonsText || undefined} />
-                            </td>
-                            <td style={baseCellNoWrap}>
-                              <PodListStatusPill text={statusText} />
-                            </td>
-                            <td style={baseCellNoWrap}>{restarts}</td>
-                            <td style={baseCellNoWrap}>{containerCount}</td>
-                            <td style={{ ...tdStyle, overflow: "visible" }}>
-                              <div style={{ position: "relative" }}>
-                                <button
-                                  ref={isMenuOpen ? podMenuTriggerRef : undefined}
-                                  type="button"
-                                  className="wl-table-menu-trigger"
-                                  onClick={() =>
-                                    setPodMenuOpenKey((k) =>
-                                      k === `${p.metadata.namespace}/${p.metadata.name}`
-                                        ? null
-                                        : `${p.metadata.namespace}/${p.metadata.name}`,
-                                    )
-                                  }
-                                  style={{
-                                    width: 28,
-                                    height: 28,
-                                    borderRadius: "50%",
-                                    cursor: "pointer",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    fontSize: 16,
-                                    lineHeight: 1,
-                                  }}
-                                  title="操作"
-                                >
-                                  ⋮
-                                </button>
-                                {isMenuOpen && (
-                                <DropdownMenuPortal
-                                  onClose={() => {
-                                    setPodMenuOpenKey(null);
-                                    setPodMenuSubmenu(null);
-                                  }}
-                                  triggerRef={podMenuTriggerRef}
-                                  align="right"
-                                  repositionKey={podMenuSubmenu ?? ""}
-                                  surfaceStyle={{
-                                    padding: "4px 0",
-                                    display: "flex",
-                                    minWidth: 140,
-                                  }}
-                                >
-                                  <div style={{ padding: "4px 0", borderRight: podMenuSubmenu ? "1px solid var(--wl-border-strong)" : undefined }}>
-                                    <button
-                                      type="button"
-                                      onClick={() => setPodMenuSubmenu((s) => (s === "shell" ? null : "shell"))}
-                                      className={`wl-menu-item${podMenuSubmenu === "shell" ? " is-active" : ""}`}
-                                      style={{
-                                        ...menuItemStyleForDropdown,
-                                        display: canPodExec ? "flex" : "none",
-                                        alignItems: "center",
-                                        justifyContent: "space-between",
-                                        width: "100%",
-                                      }}
-                                    >
-                                      <span><span style={{ marginRight: 8 }}>⌘</span> Shell</span>
-                                      <span style={{ fontSize: 10 }}>▸</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setPodMenuSubmenu((s) => (s === "logs" ? null : "logs"))}
-                                      className={`wl-menu-item${podMenuSubmenu === "logs" ? " is-active" : ""}`}
-                                      style={{
-                                        ...menuItemStyleForDropdown,
-                                        display: "flex",
-                                        alignItems: "center",
-                                        justifyContent: "space-between",
-                                        width: "100%",
-                                      }}
-                                    >
-                                      <span><span style={{ marginRight: 8 }}>≡</span> Logs</span>
-                                      <span style={{ fontSize: 10 }}>▸</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditTab(p)}
-                                      className="wl-menu-item"
-                                      style={menuItemStyleForDropdown}
-                                    >
-                                      <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setPodMenuOpenKey(null);
-                                        setPodMenuSubmenu(null);
-                                        if (!effectiveClusterId) return;
-                                        const ns = p.metadata.namespace;
-                                        const name = p.metadata.name;
-                                        openAuditedActionConfirm({
-                                          title: "确认删除 1 个 Pod？",
-                                          description: "删除后 Pod 将终止并从集群移除。",
-                                          items: [`${ns}/${name}`],
-                                          variant: "danger",
-                                          onConfirm: async (auditReason) => {
-                                            try {
-                                              await deletePod(effectiveClusterId, ns, name, auditReason);
-                                              trackUsage({
-                                                event: "delete_pod",
-                                                resource: "pod",
-                                                target: `${ns}/${name}`,
-                                                ...usageScopeFields(),
-                                              });
-                                              setError(null);
-                                            } catch (err: any) {
-                                              setError(err?.response?.data?.error ?? err?.message ?? "删除失败");
-                                              throw err;
-                                            }
-                                          },
-                                        });
-                                      }}
-                                      className="wl-menu-item wl-menu-item-danger"
-                                      style={{
-                                        ...menuItemStyleForDropdown,
-                                        display: canResourceWrite ? undefined : "none",
-                                      }}
-                                    >
-                                      <span style={{ marginRight: 8 }}>🗑</span> Delete
-                                    </button>
-                                    {canResourceWrite && (
-                                      <button
-                                        type="button"
-                                        className="wl-menu-item wl-menu-item-danger"
-                                        style={menuItemStyleForDropdown}
-                                        onClick={() => openForceDelete([p])}
-                                      >
-                                        <span style={{ marginRight: 8 }}>🗑</span> Force Delete
-                                      </button>
-                                    )}
-                                  </div>
-                                  {podMenuSubmenu && (podMenuSubmenu !== "shell" || canPodExec) && (
-                                    <div style={{ minWidth: 100, padding: "4px 0" }}>
-                                      {containers.map((c) => (
-                                        <button
-                                          key={c}
-                                          type="button"
-                                          onClick={() => openPanelTab(podMenuSubmenu, p, c)}
-                                          className="wl-menu-item"
-                                          style={menuItemStyleForDropdown}
-                                        >
-                                          {c}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  )}
-                                </DropdownMenuPortal>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                          );
-                        })}
-                    </tbody>
-                  </table>
-                </>
+              syncState.includes("权限") ? (
+                <ResourceAccessDeniedState resourceLabel={currentView} description="请联系管理员核对当前作用域的列表和订阅权限，授权后刷新列表。" />
+              ) : emptyFilter ? (
+                <div className="wl-context">
+                  未找到匹配资源
+                  <ResourceJumpChip label="清除筛选" onClick={() => { setNameFilter(""); setPodFilter(null); }} />
+                </div>
+              ) : currentView === "pods" ? (
+                <PodsListTable {...{
+                  pods, exactTarget, syncState, podTableTotalWidth, podColumnWidths, canResourceWrite,
+                  podTableHeaderSelectRef, sortedPods, setSelectedPodKeys, podsListSort, setPodsListSort,
+                  beginResizePod, listAgeNow, podMenuOpenKey, selectedPodKeys,
+                  openDescribeForPod, copyName, podMenuTriggerRef, setPodMenuOpenKey,
+                  canPodExec, openEditTab, effectiveClusterId,
+                  openAuditedActionConfirm, trackOperation, usageScopeFields, setError, openForceDelete,
+                  openPanelTab,
+                }} />
               ) : currentView === "deployments" ? (
-                <>
-                  <table
-                    style={{
-                      width: deployTableTotalWidth,
-                      minWidth: "100%",
-                      borderCollapse: "collapse",
-                      backgroundColor: "var(--wl-bg-table)",
-                      tableLayout: "fixed",
-                    }}
-                  >
-                    <colgroup>
-                      <col style={{ width: LIST_SELECT_COL_WIDTH }} />
-                      {DEPLOY_COLUMN_KEYS.map((k) => (
-                        <col key={k} style={{ width: deployColumnWidths[k] ?? DEPLOY_COLUMN_DEFAULTS[k] }} />
-                      ))}
-                    </colgroup>
-                    <thead>
-                      <tr>
-                        <SelectionHeaderCell thBase={thStyle} width={LIST_SELECT_COL_WIDTH}>
-                          <input
-                            disabled={!canResourceWrite}
-                            style={{ visibility: canResourceWrite ? "visible" : "hidden" }}
-                            ref={deployTableHeaderSelectRef}
-                            type="checkbox"
-                            aria-label="全选当前可见 Deployment"
-                            onChange={() => {
-                              const vis = sortedDeployments.map((raw) => {
-                                const d = raw as DeploymentRow;
-                                return nsNameRowKey(d.metadata.namespace ?? "", d.metadata.name);
-                              });
-                              setSelectedDeploymentKeys((prev) => {
-                                const next = new Set(prev);
-                                const allOn = vis.length > 0 && vis.every((k) => next.has(k));
-                                if (allOn) vis.forEach((k) => next.delete(k));
-                                else vis.forEach((k) => next.add(k));
-                                return next;
-                              });
-                            }}
-                          />
-                        </SelectionHeaderCell>
-                        {(
-                          [
-                            { label: "Name", key: "name" as const },
-                            { label: "Namespace", key: "namespace" as const },
-                            { label: "Pods", key: "pods" as const },
-                            { label: "Replicas", key: "replicas" as const },
-                            { label: "存活时间", key: "age" as const },
-                            { label: "Conditions", key: "conditions" as const },
-                            { label: "操作", key: "actions" as const },
-                          ] as const
-                        ).map(({ label, key }) => (
-                          <ResizableTh
-                            key={key}
-                            label={label}
-                            sortTrailing={
-                              isDeploymentSortableColumnKey(key) ? (
-                                <ResourceSortArrows
-                                  activeDirection={
-                                    deploymentsListSort?.key === key ? deploymentsListSort.direction : null
-                                  }
-                                  onPickAsc={() => setDeploymentsListSort({ key, direction: "asc" })}
-                                  onPickDesc={() => setDeploymentsListSort({ key, direction: "desc" })}
-                                />
-                              ) : undefined
-                            }
-                            width={deployColumnWidths[key] ?? DEPLOY_COLUMN_DEFAULTS[key]}
-                            thBase={thStyle}
-                            onResizeStart={beginResizeDeploy(key)}
-                          />
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="wl-table-body">
-                      {deploymentLoading && deploymentItems.length === 0 && (
-                        <tr className="wl-table-row">
-                          <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                            加载中…
-                          </td>
-                        </tr>
-                      )}
-                      {!deploymentLoading && sortedDeployments.length === 0 && (
-                        <tr className="wl-table-row">
-                          <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                            暂无 Deployment
-                          </td>
-                        </tr>
-                      )}
-                      {sortedDeployments.map((raw) => {
-                        const d = raw as DeploymentRow;
-                        const menuKey = `${d.metadata.namespace ?? ""}/${d.metadata.name}`;
-                        const deploySortRowId = deploymentTableSortRowId(d);
-                        const isMenuOpen = deploymentMenuOpenKey === menuKey;
-                        const rowBusy = deploymentRowBusyKey === menuKey;
-                        const baseCell: React.CSSProperties = {
-                          ...tdStyle,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                          maxWidth: 0,
-                        };
-                        const age = formatAgeFromMetadata(d.metadata, listAgeNow);
-                        const ns = d.metadata.namespace ?? "";
-                        const dname = d.metadata.name;
-                        const deployRowSelectKey = nsNameRowKey(ns, dname);
-                        return (
-                          <tr
-                            key={(d.metadata.uid as string) || menuKey}
-                            className={`wl-table-row${
-                              deploymentsSortMoveHighlight.has(deploySortRowId)
-                                ? " wl-row-sort-position-changed"
-                                : ""
-                            }${isMenuOpen ? " wl-table-row--menu-open" : ""}`}
-                          >
-                            <td
-                              style={{ ...tdStyle, width: LIST_SELECT_COL_WIDTH, textAlign: "center" }}
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <input
-                                disabled={!canResourceWrite}
-                                style={{ visibility: canResourceWrite ? "visible" : "hidden" }}
-                                type="checkbox"
-                                checked={selectedDeploymentKeys.has(deployRowSelectKey)}
-                                aria-label={`选择 Deployment ${deployRowSelectKey}`}
-                                onChange={(e) => {
-                                  e.stopPropagation();
-                                  const on = e.target.checked;
-                                  setSelectedDeploymentKeys((prev) => {
-                                    const next = new Set(prev);
-                                    if (on) next.add(deployRowSelectKey);
-                                    else next.delete(deployRowSelectKey);
-                                    return next;
-                                  });
-                                }}
-                              />
-                            </td>
-                            <td style={baseCell} title={d.metadata.name}>
-                              <span className="wl-table-hover-copy">
-                                <span className="wl-table-hover-copy__main">
-                                  <button
-                                    type="button"
-                                    className="wl-table-hover-copy__truncate"
-                                    onClick={() => openDescribeForDeployment(d)}
-                                    style={{
-                                      padding: 0,
-                                      margin: 0,
-                                      border: "none",
-                                      background: "none",
-                                      color: "inherit",
-                                      cursor: "pointer",
-                                    }}
-                                  >
-                                    {d.metadata.name}
-                                  </button>
-                                </span>
-                                <button
-                                  type="button"
-                                  className="wl-table-hover-copy__btn"
-                                  onClick={() => copyName(d.metadata.name)}
-                                  title="复制 Deployment 名称"
-                                  aria-label={`复制 Deployment 名称：${d.metadata.name}`}
-                                >
-                                  <CopyIcon />
-                                </button>
-                              </span>
-                            </td>
-                            <td style={baseCell} title={d.metadata.namespace}>
-                              {d.metadata.namespace ?? "-"}
-                            </td>
-                            <td style={baseCell} title={deploymentPodsColumn(d)}>
-                              {deploymentPodsColumn(d)}
-                            </td>
-                            <td style={baseCell} title={deploymentReplicasColumn(d)}>
-                              {deploymentReplicasColumn(d)}
-                            </td>
-                            <td style={baseCell} title={age}>
-                              {age}
-                            </td>
-                            <td style={{ ...tdStyle, overflow: "hidden" }}>
-                              <DeploymentConditionsCell d={d} />
-                            </td>
-                            <td style={{ ...tdStyle, overflow: "visible" }}>
-                              <div style={{ position: "relative" }}>
-                                <button
-                                  ref={isMenuOpen ? deploymentMenuTriggerRef : undefined}
-                                  type="button"
-                                  className="wl-table-menu-trigger"
-                                  disabled={rowBusy || !effectiveClusterId}
-                                  onClick={() =>
-                                    setDeploymentMenuOpenKey((k) => (k === menuKey ? null : menuKey))
-                                  }
-                                  style={{
-                                    width: 28,
-                                    height: 28,
-                                    borderRadius: "50%",
-                                    cursor: rowBusy ? "not-allowed" : "pointer",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    fontSize: 16,
-                                    lineHeight: 1,
-                                    opacity: rowBusy ? 0.5 : 1,
-                                  }}
-                                  title="操作"
-                                >
-                                  ⋮
-                                </button>
-                                {isMenuOpen && (
-                                <DropdownMenuPortal
-                                  onClose={() => setDeploymentMenuOpenKey(null)}
-                                  triggerRef={deploymentMenuTriggerRef}
-                                  align="right"
-                                  surfaceStyle={{ padding: "4px 0", minWidth: 160 }}
-                                >
-                                  <button
-                                    type="button"
-                                    className="wl-menu-item"
-                                    style={{
-                                      ...menuItemStyleForDropdown,
-                                      display: canResourceWrite ? undefined : "none",
-                                    }}
-                                    disabled={rowBusy}
-                                    onClick={() => {
-                                      setDeploymentMenuOpenKey(null);
-                                      setDeployScaleInput(String(d.spec?.replicas ?? 0));
-                                      requestAuditReason("扩缩容", [`${ns}/${dname}`], (auditReason) => {
-                                        setDeployScaleModal({
-                                          namespace: ns,
-                                          name: dname,
-                                          current: d.spec?.replicas ?? 0,
-                                          resource: "deployment",
-                                          auditReason,
-                                        });
-                                      });
-                                    }}
-                                  >
-                                    <span style={{ marginRight: 8 }}>⇅</span> Scale
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="wl-menu-item"
-                                    style={{
-                                      ...menuItemStyleForDropdown,
-                                      display: canResourceWrite ? undefined : "none",
-                                    }}
-                                    disabled={rowBusy || !effectiveClusterId}
-                                    onClick={() => {
-                                      setDeploymentMenuOpenKey(null);
-                                      if (!effectiveClusterId) return;
-                                      openAuditedActionConfirm({
-                                        title: "确认重启 1 个 Deployment？",
-                                        description: "将触发滚动更新，Pod 会按策略逐步重建。",
-                                        items: [`${ns}/${dname}`],
-                                        variant: "primary",
-                                        onConfirm: async (auditReason) => {
-                                          setDeploymentRowBusyKey(menuKey);
-                                          try {
-                                            const data = await restartDeployment(effectiveClusterId, ns, dname, auditReason);
-                                            trackUsage({
-                                              event: "restart_deployment",
-                                              resource: "deployment",
-                                              target: `${ns}/${dname}`,
-                                              ...usageScopeFields(),
-                                            });
-                                            setDeploymentItems((prev) => mergeDeploymentIntoList(prev, data));
-                                            setToastMessage("已触发重启");
-                                            setError(null);
-                                          } catch (err: any) {
-                                            setToastMessage(
-                                              err?.response?.data?.error ?? err?.message ?? "重启失败",
-                                            );
-                                            throw err;
-                                          } finally {
-                                            setDeploymentRowBusyKey(null);
-                                          }
-                                        },
-                                      });
-                                    }}
-                                  >
-                                    <span style={{ marginRight: 8 }}>↻</span> Restart
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="wl-menu-item"
-                                    style={menuItemStyleForDropdown}
-                                    disabled={rowBusy}
-                                    onClick={() => openEditDeploymentTab(d)}
-                                  >
-                                    <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="wl-menu-item wl-menu-item-danger"
-                                    style={{
-                                      ...menuItemStyleForDropdown,
-                                      display: canResourceWrite ? undefined : "none",
-                                    }}
-                                    disabled={rowBusy || !effectiveClusterId}
-                                    onClick={() => {
-                                      setDeploymentMenuOpenKey(null);
-                                      if (!effectiveClusterId) return;
-                                      openAuditedActionConfirm({
-                                        title: "确认删除 1 个 Deployment？",
-                                        description: "删除后不可恢复。",
-                                        items: [`${ns}/${dname}`],
-                                        variant: "danger",
-                                        onConfirm: async (auditReason) => {
-                                          setDeploymentRowBusyKey(menuKey);
-                                          try {
-                                            await deleteDeployment(effectiveClusterId, ns, dname, auditReason);
-                                            trackUsage({
-                                              event: "delete_deployment",
-                                              resource: "deployment",
-                                              target: `${ns}/${dname}`,
-                                              ...usageScopeFields(),
-                                            });
-                                            setDeploymentItems((prev) =>
-                                              prev.filter(
-                                                (it) =>
-                                                  !(
-                                                    it.metadata?.name === dname &&
-                                                    (it.metadata?.namespace ?? "") === ns
-                                                  ),
-                                              ),
-                                            );
-                                            setToastMessage("已删除 Deployment");
-                                            setError(null);
-                                          } catch (err: any) {
-                                            setToastMessage(
-                                              err?.response?.data?.error ?? err?.message ?? "删除失败",
-                                            );
-                                            throw err;
-                                          } finally {
-                                            setDeploymentRowBusyKey(null);
-                                          }
-                                        },
-                                      });
-                                    }}
-                                  >
-                                    <span style={{ marginRight: 8 }}>🗑</span> Delete
-                                  </button>
-                                </DropdownMenuPortal>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </>
+                <DeploymentsListTable {...{
+                  deployTableTotalWidth, deployColumnWidths, canResourceWrite, deployTableHeaderSelectRef,
+                  sortedDeployments, setSelectedDeploymentKeys, deploymentsListSort, setDeploymentsListSort,
+                  beginResizeDeploy, deploymentLoading, deploymentItems, deploymentMenuOpenKey,
+                  deploymentRowBusyKey, selectedDeploymentKeys,
+                  openDescribeForDeployment, copyName, deploymentMenuTriggerRef, effectiveClusterId,
+                  setDeploymentMenuOpenKey, setConfirmZero, setDeployScaleInput,
+                  setDeployScaleModal, openAuditedActionConfirm, setDeploymentRowBusyKey, trackOperation,
+                  usageScopeFields, isCurrentScope, setDeploymentItems, setToastMessage, setError,
+                  openEditDeploymentTab,
+                }} />
               ) : currentView === "statefulsets" ? (
-                <>
-                  <table
-                    style={{
-                      width: stsTableTotalWidth,
-                      minWidth: "100%",
-                      borderCollapse: "collapse",
-                      backgroundColor: "var(--wl-bg-table)",
-                      tableLayout: "fixed",
-                    }}
-                  >
-                    <colgroup>
-                      {STS_COLUMN_KEYS.map((k) => (
-                        <col key={k} style={{ width: stsColumnWidths[k] ?? STS_COLUMN_DEFAULTS[k] }} />
-                      ))}
-                    </colgroup>
-                    <thead>
-                      <tr>
-                        {(
-                          [
-                            { label: "Name", key: "name" as const },
-                            { label: "Namespace", key: "namespace" as const },
-                            { label: "Pods", key: "pods" as const },
-                            { label: "Ready", key: "ready" as const },
-                            { label: "Ordinals", key: "ordinals" as const },
-                            { label: "存活时间", key: "age" as const },
-                            { label: "状态标签", key: "health" as const },
-                            { label: "操作", key: "actions" as const },
-                          ] as const
-                        ).map(({ label, key }) => (
-                          <ResizableTh
-                            key={key}
-                            label={label}
-                            sortTrailing={
-                              isStatefulSetSortableColumnKey(key) ? (
-                                <ResourceSortArrows
-                                  activeDirection={
-                                    statefulsetsListSort?.key === key ? statefulsetsListSort.direction : null
-                                  }
-                                  onPickAsc={() => setStatefulsetsListSort({ key, direction: "asc" })}
-                                  onPickDesc={() => setStatefulsetsListSort({ key, direction: "desc" })}
-                                />
-                              ) : undefined
-                            }
-                            width={stsColumnWidths[key] ?? STS_COLUMN_DEFAULTS[key]}
-                            thBase={thStyle}
-                            onResizeStart={beginResizeSts(key)}
-                          />
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="wl-table-body">
-                      {statefulsetLoading && statefulsetItems.length === 0 && (
-                        <tr className="wl-table-row">
-                          <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                            加载中…
-                          </td>
-                        </tr>
-                      )}
-                      {!statefulsetLoading && sortedStatefulSets.length === 0 && (
-                        <tr className="wl-table-row">
-                          <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                            暂无 StatefulSet
-                          </td>
-                        </tr>
-                      )}
-                      {sortedStatefulSets.map((raw) => {
-                        const s = raw as StatefulSetRow;
-                        const menuKey = `${s.metadata.namespace ?? ""}/${s.metadata.name}`;
-                        const isMenuOpen = statefulsetMenuOpenKey === menuKey;
-                        const rowBusy = statefulsetRowBusyKey === menuKey;
-                        const owned =
-                          statefulsetStsStatsByKey.get(menuKey)?.owned ??
-                          podsOwnedByStatefulSet(pods, s.metadata.name, s.metadata.namespace ?? "");
-                        const baseCell: React.CSSProperties = {
-                          ...tdStyle,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                          maxWidth: 0,
-                        };
-                        const age = formatAgeFromMetadata(s.metadata, listAgeNow);
-                        const ns = s.metadata.namespace ?? "";
-                        const sname = s.metadata.name;
-                        const expanded = expandedStatefulSetKeys.has(menuKey);
-                        const podCount =
-                          typeof s.status?.replicas === "number" ? s.status.replicas : owned.length;
-                        const desired = s.spec?.replicas ?? 0;
-                        const readyN = s.status?.readyReplicas ?? 0;
-                        const readyStr = `${readyN}/${desired}`;
-                        const ordinalNums = owned
-                          .map((p) => ordinalFromStsPodName(sname, p.metadata.name))
-                          .filter((x): x is number => x != null);
-                        const ordinalsStr = formatOrdinalSummary(ordinalNums);
-                        const stsHealthLabel = aggregatePodHealthLabel(owned);
-                        const stsReasonsText = owned
-                          .flatMap((p) => (p.healthReasons || []).map((r) => `${p.metadata.name}: ${r}`))
-                          .join("；");
-                        let stsHealthBg = "var(--wl-pill-success-bg)";
-                        let stsHealthBorder = "var(--wl-pill-success-border)";
-                        let stsHealthColor = "var(--wl-pill-success-text)";
-                        if (stsHealthLabel === "关注") {
-                          stsHealthBg = "var(--wl-pill-attention-bg)";
-                          stsHealthBorder = "var(--wl-pill-attention-border)";
-                          stsHealthColor = "var(--wl-pill-attention-text)";
-                        } else if (stsHealthLabel === "警告") {
-                          stsHealthBg = "var(--wl-pill-orange-bg)";
-                          stsHealthBorder = "var(--wl-pill-orange-border)";
-                          stsHealthColor = "var(--wl-pill-orange-text)";
-                        } else if (stsHealthLabel === "严重") {
-                          stsHealthBg = "var(--wl-pill-danger-bg)";
-                          stsHealthBorder = "var(--wl-pill-danger-border)";
-                          stsHealthColor = "var(--wl-pill-danger-text)";
-                        }
-                        const childPodsSorted = sortStsPodsTroubleshootFirst(owned, sname);
-                        const primaryAbnormalPod = findSmallestOrdinalAbnormalPod(owned, sname);
-                        const stsExpandSummary = stsTroubleshootSummaryLine(owned, sname);
-                        return (
-                          <Fragment key={(s.metadata.uid as string) || menuKey}>
-                            <tr
-                              className={`wl-table-row${isMenuOpen ? " wl-table-row--menu-open" : ""}`}
-                              onClick={() => {
-                                setExpandedStatefulSetKeys((prev) => {
-                                  const n = new Set(prev);
-                                  if (n.has(menuKey)) n.delete(menuKey);
-                                  else n.add(menuKey);
-                                  return n;
-                                });
-                              }}
-                              style={{ cursor: "pointer" }}
-                            >
-                              <td style={baseCell} title={s.metadata.name}>
-                                <span className="wl-table-hover-copy">
-                                  <span className="wl-table-hover-copy__main">
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setExpandedStatefulSetKeys((prev) => {
-                                          const n = new Set(prev);
-                                          if (n.has(menuKey)) n.delete(menuKey);
-                                          else n.add(menuKey);
-                                          return n;
-                                        });
-                                      }}
-                                      style={{
-                                        marginRight: 4,
-                                        padding: "0 4px",
-                                        border: "none",
-                                        background: "none",
-                                        color: "var(--wl-text-secondary)",
-                                        cursor: "pointer",
-                                        flexShrink: 0,
-                                        fontSize: 12,
-                                      }}
-                                      title={expanded ? "收起实例" : "展开实例"}
-                                      aria-expanded={expanded}
-                                    >
-                                      {expanded ? "▾" : "▸"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="wl-table-hover-copy__truncate"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        openDescribeForStatefulSet(s);
-                                      }}
-                                      style={{
-                                        padding: 0,
-                                        margin: 0,
-                                        border: "none",
-                                        background: "none",
-                                        color: "inherit",
-                                        cursor: "pointer",
-                                      }}
-                                    >
-                                      {s.metadata.name}
-                                    </button>
-                                  </span>
-                                  <button
-                                    type="button"
-                                    className="wl-table-hover-copy__btn"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      copyName(s.metadata.name);
-                                    }}
-                                    title="复制 StatefulSet 名称"
-                                    aria-label={`复制 StatefulSet 名称：${s.metadata.name}`}
-                                  >
-                                    <CopyIcon />
-                                  </button>
-                                </span>
-                              </td>
-                              <td style={baseCell} title={s.metadata.namespace}>
-                                {s.metadata.namespace ?? "-"}
-                              </td>
-                              <td style={baseCell} title={String(podCount)}>
-                                {podCount}
-                              </td>
-                              <td style={baseCell} title={readyStr}>
-                                {readyStr}
-                              </td>
-                              <td style={baseCell} title={ordinalsStr}>
-                                {ordinalsStr}
-                              </td>
-                              <td style={baseCell} title={age}>
-                                {age}
-                              </td>
-                              <td style={baseCell} onClick={(e) => e.stopPropagation()}>
-                                <span
-                                  style={{
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    padding: "2px 8px",
-                                    borderRadius: 999,
-                                    backgroundColor: stsHealthBg,
-                                    border: `1px solid ${stsHealthBorder}`,
-                                    color: stsHealthColor,
-                                    fontSize: 11,
-                                    maxWidth: "100%",
-                                    boxSizing: "border-box",
-                                    cursor: stsReasonsText ? "default" : "inherit",
-                                  }}
-                                  title={stsReasonsText || undefined}
-                                >
-                                  {stsHealthLabel}
-                                </span>
-                              </td>
-                              <td style={{ ...tdStyle, overflow: "visible" }} onClick={(e) => e.stopPropagation()}>
-                                <div style={{ position: "relative" }}>
-                                  <button
-                                    ref={isMenuOpen ? statefulsetMenuTriggerRef : undefined}
-                                    type="button"
-                                    className="wl-table-menu-trigger"
-                                    disabled={rowBusy || !effectiveClusterId}
-                                    onClick={() =>
-                                      setStatefulsetMenuOpenKey((k) => (k === menuKey ? null : menuKey))
-                                    }
-                                    style={{
-                                      width: 28,
-                                      height: 28,
-                                      borderRadius: "50%",
-                                      cursor: rowBusy ? "not-allowed" : "pointer",
-                                      display: "flex",
-                                      alignItems: "center",
-                                      justifyContent: "center",
-                                      fontSize: 16,
-                                      lineHeight: 1,
-                                      opacity: rowBusy ? 0.5 : 1,
-                                    }}
-                                    title="操作"
-                                  >
-                                    ⋮
-                                  </button>
-                                  {isMenuOpen && (
-                                  <DropdownMenuPortal
-                                    onClose={() => setStatefulsetMenuOpenKey(null)}
-                                    triggerRef={statefulsetMenuTriggerRef}
-                                    align="right"
-                                    surfaceStyle={{ padding: "4px 0", minWidth: 160 }}
-                                  >
-                                    <button
-                                      type="button"
-                                      className="wl-menu-item"
-                                      style={{
-                                        ...menuItemStyleForDropdown,
-                                        display: canResourceWrite ? undefined : "none",
-                                      }}
-                                      disabled={rowBusy}
-                                      onClick={() => {
-                                        setStatefulsetMenuOpenKey(null);
-                                        setDeployScaleInput(String(s.spec?.replicas ?? 0));
-                                        requestAuditReason("扩缩容", [`${ns}/${sname}`], (auditReason) => {
-                                          setDeployScaleModal({
-                                            namespace: ns,
-                                            name: sname,
-                                            current: s.spec?.replicas ?? 0,
-                                            resource: "statefulset",
-                                            auditReason,
-                                          });
-                                        });
-                                      }}
-                                    >
-                                      <span style={{ marginRight: 8 }}>⇅</span> Scale
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="wl-menu-item"
-                                      style={{
-                                        ...menuItemStyleForDropdown,
-                                        display: canResourceWrite ? undefined : "none",
-                                      }}
-                                      disabled={rowBusy || !effectiveClusterId}
-                                      onClick={() => {
-                                        setStatefulsetMenuOpenKey(null);
-                                        if (!effectiveClusterId) return;
-                                        openAuditedActionConfirm({
-                                          title: "确认重启 1 个 StatefulSet？",
-                                          description: "将按策略滚动更新 Pod。",
-                                          items: [`${ns}/${sname}`],
-                                          variant: "primary",
-                                          onConfirm: async (auditReason) => {
-                                            setStatefulsetRowBusyKey(menuKey);
-                                            try {
-                                              const data = await restartStatefulSet(
-                                                effectiveClusterId,
-                                                ns,
-                                                sname,
-                                                auditReason,
-                                              );
-                                              trackUsage({
-                                                event: "restart_statefulset",
-                                                resource: "statefulset",
-                                                target: `${ns}/${sname}`,
-                                                ...usageScopeFields(),
-                                              });
-                                              setStatefulsetItems((prev) =>
-                                                mergeDeploymentIntoList(prev, data),
-                                              );
-                                              setToastMessage("已触发重启");
-                                              setError(null);
-                                            } catch (err: any) {
-                                              setToastMessage(
-                                                err?.response?.data?.error ?? err?.message ?? "重启失败",
-                                              );
-                                              throw err;
-                                            } finally {
-                                              setStatefulsetRowBusyKey(null);
-                                            }
-                                          },
-                                        });
-                                      }}
-                                    >
-                                      <span style={{ marginRight: 8 }}>↻</span> Restart
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="wl-menu-item"
-                                      style={menuItemStyleForDropdown}
-                                      disabled={rowBusy}
-                                      onClick={() => openEditStatefulSetTab(s)}
-                                    >
-                                      <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="wl-menu-item wl-menu-item-danger"
-                                      style={{
-                                        ...menuItemStyleForDropdown,
-                                        display: canResourceWrite ? undefined : "none",
-                                      }}
-                                      disabled={rowBusy || !effectiveClusterId}
-                                      onClick={() => {
-                                        setStatefulsetMenuOpenKey(null);
-                                        if (!effectiveClusterId) return;
-                                        openAuditedActionConfirm({
-                                          title: "确认删除 1 个 StatefulSet？",
-                                          description: "删除后不可恢复。",
-                                          items: [`${ns}/${sname}`],
-                                          variant: "danger",
-                                          onConfirm: async (auditReason) => {
-                                            setStatefulsetRowBusyKey(menuKey);
-                                            try {
-                                              await deleteStatefulSet(effectiveClusterId, ns, sname, auditReason);
-                                              trackUsage({
-                                                event: "delete_statefulset",
-                                                resource: "statefulset",
-                                                target: `${ns}/${sname}`,
-                                                ...usageScopeFields(),
-                                              });
-                                              setStatefulsetItems((prev) =>
-                                                prev.filter(
-                                                  (it) =>
-                                                    !(
-                                                      it.metadata?.name === sname &&
-                                                      (it.metadata?.namespace ?? "") === ns
-                                                    ),
-                                                ),
-                                              );
-                                              setToastMessage("已删除 StatefulSet");
-                                              setError(null);
-                                            } catch (err: any) {
-                                              setToastMessage(
-                                                err?.response?.data?.error ?? err?.message ?? "删除失败",
-                                              );
-                                              throw err;
-                                            } finally {
-                                              setStatefulsetRowBusyKey(null);
-                                            }
-                                          },
-                                        });
-                                      }}
-                                    >
-                                      <span style={{ marginRight: 8 }}>🗑</span> Delete
-                                    </button>
-                                  </DropdownMenuPortal>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                            {expanded && (
-                              <tr className="wl-table-row">
-                                <td
-                                  colSpan={8}
-                                  style={{
-                                    ...tdStyle,
-                                    padding: "8px 12px 12px",
-                                    backgroundColor: "var(--wl-bg-elevated)",
-                                    cursor: "default",
-                                    borderBottom: "1px solid var(--wl-border-table-row)",
-                                  }}
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <div
-                                    style={{
-                                      fontSize: 11,
-                                      color: "var(--wl-text-secondary)",
-                                      marginBottom: 8,
-                                      fontWeight: 600,
-                                    }}
-                                  >
-                                    实例列表（异常优先）
-                                  </div>
-                                  {stsExpandSummary && (
-                                    <div
-                                      style={{
-                                        marginBottom: 10,
-                                        padding: "8px 10px",
-                                        borderRadius: 6,
-                                        border: "1px solid var(--wl-event-warning-border)",
-                                        backgroundColor: "var(--wl-event-warning-bg)",
-                                        fontSize: 12,
-                                        color: "var(--wl-event-warning-text)",
-                                        lineHeight: 1.5,
-                                      }}
-                                    >
-                                      <div>{stsExpandSummary}</div>
-                                      <div style={{ marginTop: 6, fontSize: 11, color: "var(--wl-event-warning-meta)" }}>
-                                        Ordinal 顺序提示：建议先核对较小序号实例；下表已将异常实例置顶并按严重度排序。
-                                      </div>
-                                    </div>
-                                  )}
-                                  <SecondaryExpandTable
-                                    columns={STS_POD_EXPAND_COLUMNS}
-                                    columnWidths={stsPodExpandColumnWidths}
-                                    defaults={STS_POD_EXPAND_DEFAULTS}
-                                    beginResize={beginResizeStsPodExpand}
-                                    totalDataWidth={stsPodExpandTotalWidth}
-                                  >
-                                      {childPodsSorted.length === 0 ? (
-                                        <tr>
-                                          <td
-                                            colSpan={STS_POD_EXPAND_KEYS.length}
-                                            style={{
-                                              ...secondaryExpandDataCellStyle(secondaryExpandTdBase),
-                                              color: "var(--wl-text-muted)",
-                                            }}
-                                          >
-                                            暂无关联 Pod（等待 Pods 列表同步或副本为 0）
-                                          </td>
-                                        </tr>
-                                      ) : (
-                                        childPodsSorted.map((p) => {
-                                          const ord = ordinalFromStsPodName(sname, p.metadata.name);
-                                          const { restarts } = getPodStatusInfo(p);
-                                          const highRestart = isHighRestartInStsGroup(
-                                            p,
-                                            childPodsSorted,
-                                            (pp) => getPodStatusInfo(pp).restarts,
-                                          );
-                                          const pvcNames = podPersistentVolumeClaimNames(p);
-                                          const pvcTitle = pvcNames.length ? pvcNames.join(", ") : "—";
-                                          const abnormalRow = isPodHealthAbnormal(p);
-                                          const isPrimaryAbnormal =
-                                            !!primaryAbnormalPod && p.metadata.uid === primaryAbnormalPod.metadata.uid;
-                                          const pMenuKey = `${p.metadata.namespace}/${p.metadata.name}`;
-                                          const pContainers = getPodContainerNames(p);
-                                          const pMenuOpen = podMenuOpenKey === pMenuKey;
-                                          const hl = p.healthLabel || "健康";
-                                          const reasonsText = (p.healthReasons || []).join("；");
-                                          let hBg = "var(--wl-pill-success-bg)";
-                                          let hBr = "var(--wl-pill-success-border)";
-                                          let hCol = "var(--wl-pill-success-text)";
-                                          if (hl === "关注") {
-                                            hBg = "var(--wl-pill-attention-bg)";
-                                            hBr = "var(--wl-pill-attention-border)";
-                                            hCol = "var(--wl-pill-attention-text)";
-                                          } else if (hl === "警告") {
-                                            hBg = "var(--wl-pill-orange-bg)";
-                                            hBr = "var(--wl-pill-orange-border)";
-                                            hCol = "var(--wl-pill-orange-text)";
-                                          } else if (hl === "严重") {
-                                            hBg = "var(--wl-pill-danger-bg)";
-                                            hBr = "var(--wl-pill-danger-border)";
-                                            hCol = "var(--wl-pill-danger-text)";
-                                          }
-                                          const stsPodMenuAccent =
-                                            "inset 2px 0 0 0 color-mix(in srgb, var(--wl-accent-sky) 45%, transparent)";
-                                          const rowShell: React.CSSProperties = {
-                                            backgroundColor: abnormalRow ? "var(--wl-row-warning-tint)" : undefined,
-                                            boxShadow: (() => {
-                                              const base = isPrimaryAbnormal
-                                                ? "inset 3px 0 0 var(--wl-row-danger-accent)"
-                                                : abnormalRow
-                                                  ? "inset 3px 0 0 var(--wl-row-warning-accent)"
-                                                  : undefined;
-                                              if (pMenuOpen && base) return `${base}, ${stsPodMenuAccent}`;
-                                              return base;
-                                            })(),
-                                          };
-                                          const stsSubTd = secondaryExpandDataCellStyle(secondaryExpandTdBase);
-                                          return (
-                                            <tr
-                                              key={p.metadata.uid}
-                                              className={`wl-table-row${pMenuOpen ? " wl-table-row--menu-open" : ""}`}
-                                              style={rowShell}
-                                            >
-                                              <td style={stsSubTd}>
-                                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                                                  <span>{ord ?? "—"}</span>
-                                                  {isPrimaryAbnormal && (
-                                                    <span
-                                                      style={{
-                                                        fontSize: 9,
-                                                        fontWeight: 700,
-                                                        padding: "1px 5px",
-                                                        borderRadius: 4,
-                                                        backgroundColor: "var(--wl-pill-attention-bg)",
-                                                        border: "1px solid var(--wl-pill-attention-border)",
-                                                        color: "var(--wl-pill-attention-text)",
-                                                        flexShrink: 0,
-                                                      }}
-                                                      title="ordinal 最小的异常实例"
-                                                    >
-                                                      优先检查
-                                                    </span>
-                                                  )}
-                                                </span>
-                                              </td>
-                                              <td style={stsSubTd}>
-                                                <span className="wl-table-hover-copy wl-table-hover-copy--wrap" style={{ minWidth: 0, maxWidth: "100%" }}>
-                                                  <span className="wl-table-hover-copy__main">
-                                                    <button
-                                                      type="button"
-                                                      className="wl-table-hover-copy__name-multiline"
-                                                      onClick={() => openDescribeForPod(p)}
-                                                      style={{
-                                                        padding: 0,
-                                                        border: "none",
-                                                        background: "none",
-                                                        color: "var(--wl-text-primary)",
-                                                        cursor: "pointer",
-                                                      }}
-                                                      title={p.metadata.name}
-                                                    >
-                                                      {p.metadata.name}
-                                                    </button>
-                                                    {ord != null && (
-                                                      <span
-                                                        style={{
-                                                          fontSize: 10,
-                                                          color: "var(--wl-text-muted)",
-                                                          flexShrink: 0,
-                                                        }}
-                                                      >
-                                                        #{ord}
-                                                      </span>
-                                                    )}
-                                                  </span>
-                                                  <button
-                                                    type="button"
-                                                    className="wl-table-hover-copy__btn"
-                                                    onClick={() => copyName(p.metadata.name)}
-                                                    title="复制 Pod 名称"
-                                                    aria-label={`复制 Pod 名称：${p.metadata.name}`}
-                                                  >
-                                                    <CopyIcon />
-                                                  </button>
-                                                </span>
-                                              </td>
-                                              <td style={stsSubTd}>
-                                                <span
-                                                  style={{
-                                                    display: "inline-flex",
-                                                    padding: "2px 8px",
-                                                    borderRadius: 999,
-                                                    backgroundColor: hBg,
-                                                    border: `1px solid ${hBr}`,
-                                                    color: hCol,
-                                                    fontSize: 11,
-                                                  }}
-                                                  title={reasonsText || undefined}
-                                                >
-                                                  {hl}
-                                                </span>
-                                              </td>
-                                              <td style={stsSubTd}>{podReadyColumn(p)}</td>
-                                              <td
-                                                style={{
-                                                  ...stsSubTd,
-                                                  color: highRestart ? "#fb923c" : undefined,
-                                                  fontWeight: highRestart ? 600 : undefined,
-                                                }}
-                                                title={highRestart ? "本组内重启偏高，建议结合日志排查" : undefined}
-                                              >
-                                                {restarts}
-                                              </td>
-                                              <td style={stsSubTd} title={pvcTitle}>
-                                                {pvcNames.length ? pvcNames.join(", ") : "—"}
-                                              </td>
-                                              <td style={stsSubTd} title={p.spec?.nodeName ?? "-"}>
-                                                {p.spec?.nodeName ?? "-"}
-                                              </td>
-                                              <td style={secondaryExpandActionsCellStyle(secondaryExpandTdBase)}>
-                                                <div style={{ position: "relative" }}>
-                                                  <button
-                                                    ref={pMenuOpen ? podMenuTriggerRef : undefined}
-                                                    type="button"
-                                                    className="wl-table-menu-trigger"
-                                                    onClick={() =>
-                                                      setPodMenuOpenKey((k) =>
-                                                        k === pMenuKey ? null : pMenuKey,
-                                                      )
-                                                    }
-                                                    style={{
-                                                      width: 28,
-                                                      height: 28,
-                                                      borderRadius: "50%",
-                                                      cursor: "pointer",
-                                                      display: "flex",
-                                                      alignItems: "center",
-                                                      justifyContent: "center",
-                                                      fontSize: 16,
-                                                      lineHeight: 1,
-                                                    }}
-                                                    title="操作"
-                                                  >
-                                                    ⋮
-                                                  </button>
-                                                  {pMenuOpen && (
-                                                  <DropdownMenuPortal
-                                                    onClose={() => {
-                                                      setPodMenuOpenKey(null);
-                                                      setPodMenuSubmenu(null);
-                                                    }}
-                                                    triggerRef={podMenuTriggerRef}
-                                                    align="right"
-                                                    repositionKey={podMenuSubmenu ?? ""}
-                                                    surfaceStyle={{
-                                                      padding: "4px 0",
-                                                      display: "flex",
-                                                      minWidth: 140,
-                                                    }}
-                                                  >
-                                                    <div
-                                                      style={{
-                                                        padding: "4px 0",
-                                                        borderRight: podMenuSubmenu ? "1px solid var(--wl-border-strong)" : undefined,
-                                                      }}
-                                                    >
-                                                      <button
-                                                        type="button"
-                                                        onClick={() =>
-                                                          setPodMenuSubmenu((sub) =>
-                                                            sub === "shell" ? null : "shell",
-                                                          )
-                                                        }
-                                                        className={`wl-menu-item${podMenuSubmenu === "shell" ? " is-active" : ""}`}
-                                                        style={{
-                                                          ...menuItemStyleForDropdown,
-                                                          display: canPodExec ? "flex" : "none",
-                                                          alignItems: "center",
-                                                          justifyContent: "space-between",
-                                                          width: "100%",
-                                                        }}
-                                                      >
-                                                        <span>
-                                                          <span style={{ marginRight: 8 }}>⌘</span> Shell
-                                                        </span>
-                                                        <span style={{ fontSize: 10 }}>▸</span>
-                                                      </button>
-                                                      <button
-                                                        type="button"
-                                                        onClick={() =>
-                                                          setPodMenuSubmenu((sub) =>
-                                                            sub === "logs" ? null : "logs",
-                                                          )
-                                                        }
-                                                        className={`wl-menu-item${podMenuSubmenu === "logs" ? " is-active" : ""}`}
-                                                        style={{
-                                                          ...menuItemStyleForDropdown,
-                                                          display: "flex",
-                                                          alignItems: "center",
-                                                          justifyContent: "space-between",
-                                                          width: "100%",
-                                                        }}
-                                                      >
-                                                        <span>
-                                                          <span style={{ marginRight: 8 }}>≡</span> Logs
-                                                        </span>
-                                                        <span style={{ fontSize: 10 }}>▸</span>
-                                                      </button>
-                                                      <button
-                                                        type="button"
-                                                        onClick={() => openEditTab(p)}
-                                                        className="wl-menu-item"
-                                                        style={menuItemStyleForDropdown}
-                                                      >
-                                                        <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
-                                                      </button>
-                                                      <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                          setPodMenuOpenKey(null);
-                                                          setPodMenuSubmenu(null);
-                                                          if (!effectiveClusterId) return;
-                                                          const ns0 = p.metadata.namespace;
-                                                          const name0 = p.metadata.name;
-                                                          openAuditedActionConfirm({
-                                                            title: "确认删除 1 个 Pod？",
-                                                            description: "删除后 Pod 将终止并从集群移除。",
-                                                            items: [`${ns0}/${name0}`],
-                                                            variant: "danger",
-                                                            onConfirm: async (auditReason) => {
-                                                              try {
-                                                                await deletePod(
-                                                                  effectiveClusterId,
-                                                                  ns0,
-                                                                  name0,
-                                                                  auditReason,
-                                                                );
-                                                                trackUsage({
-                                                                  event: "delete_pod",
-                                                                  resource: "pod",
-                                                                  target: `${ns0}/${name0}`,
-                                                                  ...usageScopeFields(),
-                                                                });
-                                                                setError(null);
-                                                              } catch (err: any) {
-                                                                setError(
-                                                                  err?.response?.data?.error ??
-                                                                    err?.message ??
-                                                                    "删除失败",
-                                                                );
-                                                                throw err;
-                                                              }
-                                                            },
-                                                          });
-                                                        }}
-                                                        className="wl-menu-item wl-menu-item-danger"
-                                                        style={{
-                                                          ...menuItemStyleForDropdown,
-                                                          display: canResourceWrite ? undefined : "none",
-                                                        }}
-                                                      >
-                                                        <span style={{ marginRight: 8 }}>🗑</span> Delete
-                                                      </button>
-                                                      {canResourceWrite && (
-                                                        <button
-                                                          type="button"
-                                                          className="wl-menu-item wl-menu-item-danger"
-                                                          style={menuItemStyleForDropdown}
-                                                          onClick={() => openForceDelete([p])}
-                                                        >
-                                                          <span style={{ marginRight: 8 }}>🗑</span> Force Delete
-                                                        </button>
-                                                      )}
-                                                    </div>
-                                                    {podMenuSubmenu && (podMenuSubmenu !== "shell" || canPodExec) && (
-                                                      <div style={{ minWidth: 100, padding: "4px 0" }}>
-                                                        {pContainers.map((c) => (
-                                                          <button
-                                                            key={c}
-                                                            type="button"
-                                                            onClick={() =>
-                                                              openPanelTab(podMenuSubmenu, p, c)
-                                                            }
-                                                            className="wl-menu-item"
-                                                            style={menuItemStyleForDropdown}
-                                                          >
-                                                            {c}
-                                                          </button>
-                                                        ))}
-                                                      </div>
-                                                    )}
-                                                  </DropdownMenuPortal>
-                                                  )}
-                                                </div>
-                                              </td>
-                                            </tr>
-                                          );
-                                        })
-                                      )}
-                                  </SecondaryExpandTable>
-                                </td>
-                              </tr>
-                            )}
-                          </Fragment>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </>
+                <StatefulSetsListTable {...{
+                  stsTableTotalWidth, stsColumnWidths, statefulsetsListSort, setStatefulsetsListSort,
+                  beginResizeSts, statefulsetLoading, statefulsetItems, sortedStatefulSets,
+                  statefulsetMenuOpenKey, statefulsetRowBusyKey, statefulsetStsStatsByKey,
+                  expandedStatefulSetKeys, setExpandedStatefulSetKeys, openDescribeForStatefulSet, copyName,
+                  statefulsetMenuTriggerRef, effectiveClusterId, setStatefulsetMenuOpenKey,
+                  canResourceWrite, setConfirmZero, setDeployScaleInput,
+                  setDeployScaleModal, openAuditedActionConfirm, setStatefulsetRowBusyKey, usageScopeFields,
+                  setStatefulsetItems, setToastMessage, setError, openEditStatefulSetTab,
+                  stsPodExpandColumnWidths, beginResizeStsPodExpand, stsPodExpandTotalWidth, podMenuOpenKey,
+                  openDescribeForPod, podMenuTriggerRef, setPodMenuOpenKey,
+                  canPodExec, openEditTab, trackOperation, openForceDelete, openPanelTab,
+                }} />
               ) : currentView === "ingresses" ? (
-                <>
-                  <table
-                    style={{
-                      width: ingressTableTotalWidth,
-                      minWidth: "100%",
-                      borderCollapse: "collapse",
-                      backgroundColor: "var(--wl-bg-table)",
-                      tableLayout: "fixed",
-                    }}
-                  >
-                    <colgroup>
-                      {INGRESS_COLUMN_KEYS.map((k) => (
-                        <col
-                          key={k}
-                          style={{
-                            width: ingressColumnWidths[k] ?? INGRESS_COLUMN_DEFAULTS[k],
-                          }}
-                        />
-                      ))}
-                    </colgroup>
-                    <thead>
-                      <tr>
-                        {INGRESS_COLUMN_KEYS.map((k) => {
-                          const sk = INGRESS_COLUMN_SORT[k];
-                          return (
-                            <ResizableTh
-                              key={k}
-                              label={INGRESS_COLUMN_LABELS[k]}
-                              sortTrailing={
-                                sk != null && isIngressSortableColumnKey(sk) ? (
-                                  <ResourceSortArrows
-                                    activeDirection={
-                                      ingressesListSort?.key === sk ? ingressesListSort.direction : null
-                                    }
-                                    onPickAsc={() => setIngressesListSort({ key: sk, direction: "asc" })}
-                                    onPickDesc={() => setIngressesListSort({ key: sk, direction: "desc" })}
-                                  />
-                                ) : undefined
-                              }
-                              width={ingressColumnWidths[k] ?? INGRESS_COLUMN_DEFAULTS[k]}
-                              thBase={thStyle}
-                              onResizeStart={beginResizeIngress(k)}
-                            />
-                          );
-                        })}
-                      </tr>
-                    </thead>
-                    <tbody className="wl-table-body">
-                      {ingressLoading && ingressItems.length === 0 && (
-                        <tr className="wl-table-row">
-                          <td colSpan={9} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                            加载中…
-                          </td>
-                        </tr>
-                      )}
-                      {!ingressLoading && sortedIngresses.length === 0 && (
-                        <tr className="wl-table-row">
-                          <td colSpan={9} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                            暂无 Ingress
-                          </td>
-                        </tr>
-                      )}
-                      {sortedIngresses.map((raw) => {
-                        const ing = raw as IngressRow;
-                        const menuKey = `${ing.metadata.namespace ?? ""}/${ing.metadata.name}`;
-                        const expanded = expandedIngressKeys.has(menuKey);
-                        const isMenuOpen = ingressMenuOpenKey === menuKey;
-                        const rowBusy = ingressRowBusyKey === menuKey;
-                        const summ = deriveIngressListSummary(ing);
-                        const diag =
-                          ingressTroubleshootByKey.get(menuKey) ??
-                          buildIngressTroubleshoot(ing, ingressAuxServices, pods);
-                        const expandRows = diag.ruleRows;
-                        const baseCell: React.CSSProperties = {
-                          ...tdStyle,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                          maxWidth: 0,
-                        };
-                        const age = formatAgeFromMetadata(ing.metadata, listAgeNow);
-                        const ns = ing.metadata.namespace ?? "";
-                        const iname = ing.metadata.name;
-                        return (
-                          <Fragment key={(ing.metadata.uid as string) || menuKey}>
-                            <tr
-                              className={`wl-table-row${isMenuOpen ? " wl-table-row--menu-open" : ""}`}
-                              onClick={() => {
-                                setExpandedIngressKeys((prev) => {
-                                  const n = new Set(prev);
-                                  if (n.has(menuKey)) n.delete(menuKey);
-                                  else n.add(menuKey);
-                                  return n;
-                                });
-                              }}
-                              style={{ cursor: "pointer" }}
-                            >
-                              <td style={baseCell} title={iname}>
-                                <span className="wl-table-hover-copy">
-                                  <span className="wl-table-hover-copy__main">
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setExpandedIngressKeys((prev) => {
-                                          const n = new Set(prev);
-                                          if (n.has(menuKey)) n.delete(menuKey);
-                                          else n.add(menuKey);
-                                          return n;
-                                        });
-                                      }}
-                                      style={{
-                                        marginRight: 4,
-                                        padding: "0 4px",
-                                        border: "none",
-                                        background: "none",
-                                        color: "var(--wl-text-secondary)",
-                                        cursor: "pointer",
-                                        flexShrink: 0,
-                                        fontSize: 12,
-                                      }}
-                                      title={expanded ? "收起规则" : "展开规则"}
-                                      aria-expanded={expanded}
-                                    >
-                                      {expanded ? "▾" : "▸"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="wl-table-hover-copy__truncate"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        openDescribeForIngress(ing);
-                                      }}
-                                      style={{
-                                        padding: 0,
-                                        margin: 0,
-                                        border: "none",
-                                        background: "none",
-                                        color: "inherit",
-                                        cursor: "pointer",
-                                      }}
-                                    >
-                                      {iname}
-                                    </button>
-                                  </span>
-                                  <button
-                                    type="button"
-                                    className="wl-table-hover-copy__btn"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      copyName(iname);
-                                    }}
-                                    title="复制 Ingress 名称"
-                                    aria-label={`复制 Ingress 名称：${iname}`}
-                                  >
-                                    <CopyIcon />
-                                  </button>
-                                </span>
-                              </td>
-                              <td style={baseCell} title={ns}>
-                                {ns || "—"}
-                              </td>
-                              <td style={baseCell} title={summ.hostsLabel}>
-                                {summ.hostsLabel}
-                              </td>
-                              <td style={baseCell} title={String(summ.pathCount)}>
-                                {summ.pathCount}
-                              </td>
-                              <td style={baseCell} title={`${diag.backendServiceCount} 个 backend Service`}>
-                                {diag.backendServiceCount}
-                              </td>
-                              <td style={baseCell} onClick={(e) => e.stopPropagation()}>
-                                {(() => {
-                                  const hl = diag.label;
-                                  let ingHealthBg = "var(--wl-pill-success-bg)";
-                                  let ingHealthBorder = "var(--wl-pill-success-border)";
-                                  let ingHealthColor = "var(--wl-pill-success-text)";
-                                  if (hl === "关注") {
-                                    ingHealthBg = "var(--wl-pill-attention-bg)";
-                                    ingHealthBorder = "var(--wl-pill-attention-border)";
-                                    ingHealthColor = "var(--wl-pill-attention-text)";
-                                  } else if (hl === "警告") {
-                                    ingHealthBg = "var(--wl-pill-orange-bg)";
-                                    ingHealthBorder = "var(--wl-pill-orange-border)";
-                                    ingHealthColor = "var(--wl-pill-orange-text)";
-                                  } else if (hl === "严重") {
-                                    ingHealthBg = "var(--wl-pill-danger-bg)";
-                                    ingHealthBorder = "var(--wl-pill-danger-border)";
-                                    ingHealthColor = "var(--wl-pill-danger-text)";
-                                  }
-                                  return (
-                                    <span
-                                      style={{
-                                        display: "inline-flex",
-                                        alignItems: "center",
-                                        padding: "2px 8px",
-                                        borderRadius: 999,
-                                        backgroundColor: ingHealthBg,
-                                        border: `1px solid ${ingHealthBorder}`,
-                                        color: ingHealthColor,
-                                        fontSize: 11,
-                                        maxWidth: "100%",
-                                        boxSizing: "border-box",
-                                      }}
-                                      title={diag.summary}
-                                    >
-                                      {hl}
-                                    </span>
-                                  );
-                                })()}
-                              </td>
-                              <td
-                                style={{
-                                  ...baseCell,
-                                  whiteSpace: "normal",
-                                  maxWidth: 0,
-                                  lineHeight: 1.35,
-                                  fontSize: 12,
-                                  color: diag.label === "健康" ? "var(--wl-text-muted)" : "var(--wl-text-heading)",
-                                }}
-                                title={diag.summary}
-                              >
-                                {diag.label === "健康" ? "正常" : diag.summary}
-                              </td>
-                              <td style={baseCell} title={age}>
-                                {age}
-                              </td>
-                              <td style={{ ...tdStyle, overflow: "visible" }} onClick={(e) => e.stopPropagation()}>
-                                <div style={{ position: "relative" }}>
-                                  <button
-                                    ref={isMenuOpen ? ingressMenuTriggerRef : undefined}
-                                    type="button"
-                                    className="wl-table-menu-trigger"
-                                    disabled={rowBusy || !effectiveClusterId}
-                                    onClick={() => setIngressMenuOpenKey((k) => (k === menuKey ? null : menuKey))}
-                                    style={{
-                                      width: 28,
-                                      height: 28,
-                                      borderRadius: "50%",
-                                      cursor: rowBusy ? "not-allowed" : "pointer",
-                                      display: "flex",
-                                      alignItems: "center",
-                                      justifyContent: "center",
-                                      fontSize: 16,
-                                      lineHeight: 1,
-                                      opacity: rowBusy ? 0.5 : 1,
-                                    }}
-                                    title="操作"
-                                  >
-                                    ⋮
-                                  </button>
-                                  {isMenuOpen && (
-                                  <DropdownMenuPortal
-                                    onClose={() => setIngressMenuOpenKey(null)}
-                                    triggerRef={ingressMenuTriggerRef}
-                                    align="right"
-                                    surfaceStyle={{ padding: "4px 0", minWidth: 160 }}
-                                  >
-                                    <button
-                                      type="button"
-                                      className="wl-menu-item"
-                                      style={menuItemStyleForDropdown}
-                                      disabled={rowBusy}
-                                      onClick={() => openEditIngressTab(ing)}
-                                    >
-                                      <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="wl-menu-item wl-menu-item-danger"
-                                      style={{
-                                        ...menuItemStyleForDropdown,
-                                        display: canResourceWrite ? undefined : "none",
-                                      }}
-                                      disabled={rowBusy || !effectiveClusterId}
-                                      onClick={() => {
-                                        setIngressMenuOpenKey(null);
-                                        if (!effectiveClusterId) return;
-                                        openAuditedActionConfirm({
-                                          title: "确认删除 1 个 Ingress？",
-                                          description: "删除后不可恢复。",
-                                          items: [`${ns}/${iname}`],
-                                          variant: "danger",
-                                          onConfirm: async (auditReason) => {
-                                            setIngressRowBusyKey(menuKey);
-                                            try {
-                                              await deleteIngress(effectiveClusterId, ns, iname, auditReason);
-                                              trackUsage({
-                                                event: "delete_ingress",
-                                                resource: "ingress",
-                                                target: `${ns}/${iname}`,
-                                                ...usageScopeFields(),
-                                              });
-                                              setIngressItems((prev) =>
-                                                prev.filter(
-                                                  (it) =>
-                                                    !(
-                                                      it.metadata?.name === iname &&
-                                                      (it.metadata?.namespace ?? "") === ns
-                                                    ),
-                                                ),
-                                              );
-                                              setToastMessage("已删除 Ingress");
-                                              setError(null);
-                                            } catch (err: any) {
-                                              setToastMessage(
-                                                err?.response?.data?.error ?? err?.message ?? "删除失败",
-                                              );
-                                              throw err;
-                                            } finally {
-                                              setIngressRowBusyKey(null);
-                                            }
-                                          },
-                                        });
-                                      }}
-                                    >
-                                      <span style={{ marginRight: 8 }}>🗑</span> Delete
-                                    </button>
-                                  </DropdownMenuPortal>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                            {expanded && (
-                              <tr className="wl-table-row">
-                                <td
-                                  colSpan={9}
-                                  style={{
-                                    ...tdStyle,
-                                    padding: "8px 12px 12px",
-                                    backgroundColor: "var(--wl-bg-elevated)",
-                                    cursor: "default",
-                                    borderBottom: "1px solid var(--wl-border-table-row)",
-                                  }}
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <div
-                                    style={{
-                                      fontSize: 11,
-                                      color: "var(--wl-text-secondary)",
-                                      marginBottom: 8,
-                                      fontWeight: 600,
-                                    }}
-                                  >
-                                    规则排障（异常优先；TLS Secret 存在性未校验）
-                                  </div>
-                                  {expandRows.length === 0 ? (
-                                    <div style={{ fontSize: 12, color: "var(--wl-text-muted)" }}>无规则行（无 path 且无 default backend）</div>
-                                  ) : (
-                                  <SecondaryExpandTable
-                                    columns={INGRESS_RULE_EXPAND_COLUMNS}
-                                    columnWidths={ingressRuleColumnWidths}
-                                    defaults={INGRESS_RULE_EXPAND_DEFAULTS}
-                                    beginResize={beginResizeIngressRule}
-                                    totalDataWidth={ingressRuleExpandTotalWidth}
-                                  >
-                                    {expandRows.map((r, ri) => {
-                                      const rowShell: React.CSSProperties =
-                                        r.severityRank >= 3
-                                          ? { backgroundColor: "var(--wl-row-danger-tint)" }
-                                          : r.severityRank >= 2
-                                            ? { backgroundColor: "var(--wl-row-warning-tint)" }
-                                            : {};
-                                      const canLinkSvc =
-                                        r.serviceName &&
-                                        r.serviceName !== "—" &&
-                                        r.status !== "Service 不存在";
-                                      const dataTd = secondaryExpandDataCellStyle(secondaryExpandTdBase);
-                                      return (
-                                        <tr key={ri} className="wl-table-row" style={rowShell}>
-                                          <td style={dataTd} title={r.host}>
-                                            {r.host}
-                                          </td>
-                                          <td style={secondaryExpandBreakAllCellStyle(secondaryExpandTdBase)}>{r.path}</td>
-                                          <td style={dataTd}>{r.pathType}</td>
-                                          <td style={dataTd}>
-                                            {r.serviceName && r.serviceName !== "—" ? (
-                                              <ResourceNameWithCopy
-                                                name={r.serviceName}
-                                                onCopy={copyName}
-                                                fontSize={12}
-                                                copyButtonTitle="复制 Service 名称"
-                                              />
-                                            ) : (
-                                              r.serviceName ?? "—"
-                                            )}
-                                          </td>
-                                          <td style={dataTd}>{r.portDisplay}</td>
-                                          <td style={dataTd}>{r.tlsHint}</td>
-                                          <td style={{ ...dataTd, fontWeight: 600 }}>{r.status}</td>
-                                          <td style={{ ...dataTd, fontSize: 11, color: "var(--wl-text-secondary)" }}>{r.detail}</td>
-                                          <td style={secondaryExpandActionsCellStyle({ ...secondaryExpandTdBase, fontSize: 11 })}>
-                                            {canLinkSvc ? (
-                                              <div
-                                                style={{
-                                                  display: "flex",
-                                                  flexDirection: "column",
-                                                  gap: 4,
-                                                  alignItems: "flex-start",
-                                                  minWidth: 0,
-                                                }}
-                                              >
-                                                <ResourceJumpChip
-                                                  label="Services"
-                                                  compact
-                                                  onClick={() => jumpIngressToServices(r.serviceName)}
-                                                  title="打开 Services 列表并过滤此名称"
-                                                />
-                                                <ResourceJumpChip
-                                                  label="Pods"
-                                                  compact
-                                                  onClick={() => jumpIngressToPods(r.serviceName)}
-                                                  title="打开 Pods 列表并过滤此名称"
-                                                />
-                                              </div>
-                                            ) : (
-                                              "—"
-                                            )}
-                                          </td>
-                                        </tr>
-                                      );
-                                    })}
-                                  </SecondaryExpandTable>
-                                  )}
-                                </td>
-                              </tr>
-                            )}
-                          </Fragment>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </>
+                <IngressesListTable {...{
+                  ingressTableTotalWidth, ingressColumnWidths, ingressesListSort, setIngressesListSort,
+                  beginResizeIngress, ingressLoading, ingressItems, sortedIngresses, expandedIngressKeys,
+                  ingressMenuOpenKey, ingressRowBusyKey, ingressTroubleshootByKey, setExpandedIngressKeys, openDescribeForIngress, copyName,
+                  ingressMenuTriggerRef, effectiveClusterId, setIngressMenuOpenKey,
+                  openEditIngressTab, canResourceWrite, openAuditedActionConfirm, setIngressRowBusyKey,
+                  usageScopeFields, setIngressItems, setToastMessage, setError, ingressRuleColumnWidths,
+                  beginResizeIngressRule, ingressRuleExpandTotalWidth, jumpIngressToServices, jumpIngressToPods,
+                }} />
               ) : currentView === "services" ? (
                 <>
                   <ServicesListTable
@@ -8262,9 +4947,9 @@ export const App: React.FC = () => {
                     totalWidth={serviceTableTotalWidth}
                     expandedKeys={expandedServiceKeys}
                     setExpandedKeys={setExpandedServiceKeys}
+                    diagnosticsByKey={serviceDiagnostics}
                     endpointsByKey={serviceEndpointsByKey}
                     pods={pods}
-                    listAgeNow={listAgeNow}
                     effectiveClusterId={effectiveClusterId}
                     canWrite={canResourceWrite}
                     menuOpenKey={serviceMenuOpenKey}
@@ -8299,7 +4984,6 @@ export const App: React.FC = () => {
                     beginResize={beginResizePvc}
                     totalWidth={pvcTableTotalWidth}
                     pods={pods}
-                    listAgeNow={listAgeNow}
                     effectiveClusterId={effectiveClusterId}
                     canWrite={canResourceWrite}
                     menuOpenKey={pvcMenuOpenKey}
@@ -8350,7 +5034,6 @@ export const App: React.FC = () => {
                     totalWidth={configMapTableTotalWidth}
                     refsByKey={configMapRefsByKey}
                     risksByKey={configMapRisksByKey}
-                    listAgeNow={listAgeNow}
                     effectiveClusterId={effectiveClusterId}
                     canWrite={canResourceWrite}
                     selectedKeys={selectedConfigMapKeys}
@@ -8403,7 +5086,6 @@ export const App: React.FC = () => {
                     columnWidths={eventColumnWidths}
                     beginResize={beginResizeEvent}
                     totalWidth={eventTableTotalWidth}
-                    listAgeNow={listAgeNow}
                     openDescribe={openDescribeForEvent}
                     onJumpToResource={jumpFromEventToResource}
                     nodesNavBlocked={nodesNavBlockedGlobal}
@@ -8442,7 +5124,6 @@ export const App: React.FC = () => {
                       beginResize={beginResizeNode}
                       totalWidth={nodeTableTotalWidth}
                       pods={pods}
-                      listAgeNow={listAgeNow}
                       effectiveClusterId={effectiveClusterId}
                       menuOpenKey={nodeMenuOpenKey}
                       setMenuOpenKey={setNodeMenuOpenKey}
@@ -8464,22 +5145,28 @@ export const App: React.FC = () => {
                 />
               )
             )}
+            </React.Suspense>
           </div>
         </main>
+        </ListAgeProvider>
       </div>
 
-      <BottomPanel
+      <PanelTransition>
+      {panelTabs.length > 0 && <BottomPanel
         tabs={panelTabs}
         activeTabId={activePanelTabId}
-        onActiveTab={setActivePanelTabId}
+        onActiveTab={activatePanelTab}
         onCloseTab={closePanelTab}
-        onCloseAll={() => { setPanelTabs([]); setActivePanelTabId(null); }}
+        onCloseAll={closeAllTabs}
         heightRatio={panelHeightRatio}
         onHeightRatioChange={setPanelHeightRatio}
         minimized={panelMinimized}
         onMinimizedChange={setPanelMinimized}
         onToast={setToastMessage}
         onEditSaved={(tab, result) => {
+          const scope = activeClusterNsRef.current;
+          if (scope.clusterId !== tab.clusterId ||
+              (tab.namespace && scope.namespace && scope.namespace !== tab.namespace)) return;
           if (tab.yamlKind === "deployment" && result) {
             setDeploymentItems((prev) => mergeDeploymentIntoList(prev, result));
           }
@@ -8508,11 +5195,13 @@ export const App: React.FC = () => {
             refreshDescribe();
           }
         }}
-      />
+      />}
+      </PanelTransition>
       </>
       )}
 
       {/* Describe 右侧弹层（Pod / Deployment 共用容器） */}
+      <PanelTransition>
       {describeTarget && (
         <div
           style={{
@@ -8524,6 +5213,7 @@ export const App: React.FC = () => {
         >
           {/* 半透明遮罩，点击关闭 Describe 视图 */}
           <div
+            className="wl-describe-backdrop"
             style={{
               position: "absolute",
               inset: 0,
@@ -8535,12 +5225,14 @@ export const App: React.FC = () => {
 
           {/* 可拖拽调整宽度的 Describe 面板 */}
           <div
+            className="wl-describe-drawer"
             style={{
               position: "absolute",
               top: 0,
               right: 0,
               bottom: 0,
               width: `${Math.round(describeWidthRatio * 100)}vw`,
+              boxShadow: "var(--wl-shadow-modal)",
               backgroundColor: "var(--wl-bg-table)",
               borderLeft: "1px solid var(--wl-border-sidebar)",
               pointerEvents: "auto",
@@ -8579,7 +5271,7 @@ export const App: React.FC = () => {
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                backgroundColor: "var(--wl-bg-table)",
+                background: "var(--wl-panel-header)",
               }}
             >
               <div style={{ display: "flex", flexDirection: "column" }}>
@@ -8704,8 +5396,18 @@ export const App: React.FC = () => {
                   copyText={copyName}
                 />
               )}
-              {!describeLoading && describeTarget.kind === "pod" && describePodData && (
+              {!describeLoading && describeTarget.kind === "pod" && describePodData &&
+                describePodData.pod.metadata.uid === describeTarget.uid && (
                 <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                  <PodDiagnostics data={describePodData} canExec={canPodExec} jump={jumpFromEventToResource}
+                    open={(type, container, previous) => {
+                      if (!pods.some(p => p.metadata.uid === describePodData.pod.metadata.uid)) {
+                        setDescribeError("当前列表中已找不到原 Pod，请刷新后重试");
+                        return;
+                      }
+                      openPanelTab(type, describePodData.pod, container, previous);
+                      setDescribeTarget(null);
+                    }} />
                   <section>
                     <h4 style={{ margin: "0 0 8px", fontSize: 13, color: "var(--wl-text-primary)" }}>基本信息</h4>
                     <div style={{ fontSize: 12, color: "var(--wl-text-secondary)", lineHeight: 1.6 }}>
@@ -8748,39 +5450,6 @@ export const App: React.FC = () => {
                     </section>
                   )}
 
-                  {describePodData.pod.spec?.containers && describePodData.pod.spec.containers.length > 0 && (
-                    <section>
-                      <h4 style={{ margin: "0 0 8px", fontSize: 13, color: "var(--wl-text-primary)" }}>Containers</h4>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12 }}>
-                        {describePodData.pod.spec.containers.map((c) => (
-                          <div
-                            key={c.name}
-                            style={{
-                              border: "1px solid var(--wl-border-subtle)",
-                              borderRadius: 6,
-                              padding: 8,
-                              backgroundColor: "var(--wl-bg-table)",
-                            }}
-                          >
-                            <div style={{ fontWeight: 600, marginBottom: 4 }}>{c.name}</div>
-                            <div style={{ color: "var(--wl-text-secondary)", lineHeight: 1.6 }}>
-                              <div>Image：{c.image ?? "-"}</div>
-                              {c.ports && c.ports.length > 0 && (
-                                <div>
-                                  Ports：{" "}
-                                  {c.ports
-                                    .map((p) => `${p.containerPort}/${p.protocol ?? "TCP"}`)
-                                    .join(", ")}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-                  )}
-
-                  <DescribeEventsSection events={describePodData.events ?? []} />
                 </div>
               )}
               {!describeLoading && describeTarget.kind === "deployment" && describeDeploymentData && (
@@ -8791,7 +5460,14 @@ export const App: React.FC = () => {
                     { creationTimestamp: describeDeploymentData.view.creationTimestamp },
                     listAgeNow,
                   )}
-                />
+                >
+                  {describeDeploymentData.view.replicaSetUids ? (
+                    <ResourceJumpChip label="查看所属 Pods" onClick={() => navigate("pods", null, {
+                      workload: "Deployment", name: describeTarget.name, namespace: describeTarget.namespace,
+                      ownerUids: describeDeploymentData.view.replicaSetUids ?? [],
+                    })} />
+                  ) : <span>ReplicaSet 关联数据不可用</span>}
+                </DeploymentDescribeContent>
               )}
               {!describeLoading && describeTarget.kind === "statefulset" && describeStatefulSetData && (
                 <StatefulSetDescribeContent
@@ -8803,7 +5479,12 @@ export const App: React.FC = () => {
                   )}
                   childPods={describeStsChildPods}
                   stsName={describeTarget.name}
-                />
+                >
+                  {describeTarget.uid && <ResourceJumpChip label="查看所属 Pods" onClick={() => navigate("pods", null, {
+                    workload: "StatefulSet", name: describeTarget.name, namespace: describeTarget.namespace,
+                    ownerUids: [describeTarget.uid!],
+                  })} />}
+                </StatefulSetDescribeContent>
               )}
               {!describeLoading && describeTarget.kind === "ingress" && (
                 <IngressDescribeContent
@@ -8827,6 +5508,7 @@ export const App: React.FC = () => {
                     { creationTimestamp: describeServiceData?.view?.creationTimestamp },
                     listAgeNow,
                   )}
+                  onJumpSelector={jumpIngressToPods}
                   onJumpPods={jumpServiceToPods}
                   onJumpIngress={jumpServiceToIngress}
                   onCopyName={copyName}
@@ -8851,11 +5533,7 @@ export const App: React.FC = () => {
                   now={listAgeNow}
                   pods={describeSecretPods}
                   onCopy={copyName}
-                  onJumpPod={(name) => {
-                    setDescribeTarget(null);
-                    setCurrentView("pods");
-                    queueMicrotask(() => setNameFilter(name));
-                  }}
+                  onJumpPod={jumpServiceToPods}
                 />
               )}
               {!describeLoading && describeTarget.kind === "pvc" && (
@@ -8886,6 +5564,7 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+      </PanelTransition>
     </div>
   );
 };

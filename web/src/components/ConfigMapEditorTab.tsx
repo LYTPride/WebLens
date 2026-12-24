@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { applyConfigMapYaml, type ConfigMap } from "../api";
-import { AuditReasonDialog } from "./AuditReasonDialog";
+import { ChangePreview } from "./YamlMonacoEditor";
+import { useEditorGuard, type EditorGuard } from "./useEditorGuard";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
   deriveConfigMapKeyRows,
@@ -9,6 +10,7 @@ import {
 } from "../utils/configMapTable";
 
 export type ConfigMapEditorTabProps = {
+  guard: EditorGuard;
   clusterId: string;
   configMap: ConfigMap;
   references: ConfigMapReferenceSummary;
@@ -68,6 +70,7 @@ function toolbarButtonStyle(disabled: boolean): React.CSSProperties {
 
 export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
   clusterId,
+  guard,
   configMap,
   references,
   onClose,
@@ -80,7 +83,7 @@ export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
   const [valueDraft, setValueDraft] = useState("");
   const [initialValue, setInitialValue] = useState("");
   const [saving, setSaving] = useState(false);
-  const [saveIntent, setSaveIntent] = useState<{ auditReason?: string } | null>(null);
+  const [saveIntent, setSaveIntent] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -119,6 +122,7 @@ export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
 
   const isEditable = selected?.source === "data";
   const isDirty = valueDraft !== initialValue;
+  const confirmDiscard = useEditorGuard(guard, isDirty);
   const ns = draft.metadata.namespace ?? "";
   const name = draft.metadata.name;
   const impactText = formatConfigMapReferenceSummary(references);
@@ -187,7 +191,8 @@ export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setSelectedId(id)}
+                  disabled={saving}
+                  onClick={() => { if (!active) confirmDiscard(() => setSelectedId(id)); }}
                   style={{
                     width: "100%",
                     display: "flex",
@@ -260,12 +265,12 @@ export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
             >
               Download
             </button>
-            <button type="button" onClick={onClose} style={toolbarButtonStyle(false)}>
+            <button type="button" onClick={() => confirmDiscard(onClose)} style={toolbarButtonStyle(false)}>
               Close
             </button>
             <button
               type="button"
-              onClick={() => setSaveIntent({})}
+              onClick={() => setSaveIntent(true)}
               disabled={!isEditable || !isDirty || saving}
               style={{
                 ...toolbarButtonStyle(!isEditable || !isDirty || saving),
@@ -297,7 +302,7 @@ export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
           <textarea
             value={valueDraft}
             onChange={(e) => setValueDraft(e.currentTarget.value)}
-            readOnly={!isEditable}
+            readOnly={!isEditable || saving}
             spellCheck={false}
             style={{
               flex: 1,
@@ -321,30 +326,21 @@ export const ConfigMapEditorTab: React.FC<ConfigMapEditorTabProps> = ({
         </div>
       </section>
     </div>
-    <AuditReasonDialog
-      open={!!saveIntent && !saveIntent.auditReason}
-      actionLabel="编辑 ConfigMap"
-      items={[`${ns}/${name}${selected ? ` · key: ${selected.key}` : ""}`]}
-      onClose={() => setSaveIntent(null)}
-      onConfirm={(auditReason) => {
-        setSaveIntent((current) => current ? { ...current, auditReason } : null);
-      }}
-    />
     <ConfirmDialog
-      open={!!saveIntent?.auditReason}
+      clusterId={clusterId}
+      open={!!saveIntent}
+      requireReason
       title="确认保存 1 个 ConfigMap key？"
-      description="保存后配置会立即提交到当前集群，请确认目标 ConfigMap 与 key。"
+      description="保存后配置会立即提交到上述集群，请确认目标 ConfigMap 与 key。"
       items={[`${ns}/${name}${selected ? ` · key: ${selected.key}` : ""}`]}
       variant="primary"
       busy={saving}
       busyText="保存中…"
-      onClose={() => setSaveIntent(null)}
-      onConfirm={async () => {
-        const auditReason = saveIntent?.auditReason;
-        if (!auditReason) return;
-        await saveCurrentKey(auditReason);
-      }}
-    />
+      onClose={() => setSaveIntent(false)}
+      onConfirm={async (reason) => { await saveCurrentKey(reason); }}
+    >
+      <ChangePreview original={initialValue} modified={valueDraft} language="plaintext" />
+    </ConfirmDialog>
     </>
   );
 };

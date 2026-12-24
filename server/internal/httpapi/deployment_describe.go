@@ -29,6 +29,8 @@ type DeploymentDescribeResponse struct {
 
 // DeploymentDescribeView 结构化 Deployment 信息
 type DeploymentDescribeView struct {
+	UID                     string                       `json:"uid"`
+	ReplicaSetUIDs          []string                     `json:"replicaSetUids"`
 	Name                    string                       `json:"name"`
 	Namespace               string                       `json:"namespace"`
 	CreationTimestamp       string                       `json:"creationTimestamp,omitempty"`
@@ -316,7 +318,7 @@ func registerDeploymentDescribeRoute(r *gin.Engine, reg *cluster.Registry) {
 		id, ns, name := c.Param("id"), c.Param("namespace"), c.Param("name")
 		client, ok := reg.Client(id)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+			writeAPIError(c, http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
 		}
 
@@ -329,11 +331,24 @@ func registerDeploymentDescribeRoute(r *gin.Engine, reg *cluster.Registry) {
 		ctx := c.Request.Context()
 		dep, err := client.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			writeAPIError(c, http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 
 		view := buildDeploymentDescribeView(dep)
+		view.UID = string(dep.UID)
+		// nil means the optional lookup failed; an empty slice is a confirmed empty result.
+		rsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		sets, rsErr := client.AppsV1().ReplicaSets(ns).List(rsCtx, metav1.ListOptions{})
+		cancel()
+		if rsErr == nil {
+			view.ReplicaSetUIDs = []string{}
+			for i := range sets.Items {
+				if metav1.IsControlledBy(&sets.Items[i], dep) {
+					view.ReplicaSetUIDs = append(view.ReplicaSetUIDs, string(sets.Items[i].UID))
+				}
+			}
+		}
 
 		related, err := listDeploymentRelatedEvents(ctx, client, dep)
 		if err != nil {

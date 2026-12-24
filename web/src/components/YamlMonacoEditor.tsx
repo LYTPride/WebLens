@@ -1,4 +1,6 @@
+import "../monaco/monacoInit";
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from "react";
+import * as monaco from "monaco-editor";
 import Editor, { type BeforeMount, type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import { useTheme } from "../theme/ThemeContext";
@@ -195,3 +197,40 @@ export const YamlMonacoEditor = forwardRef<YamlMonacoEditorHandle, YamlMonacoEdi
     );
   },
 );
+
+export function ChangePreview({ original, modified, language }: {
+  original: string;
+  modified: string;
+  language: "yaml" | "plaintext";
+}) {
+  const { theme } = useTheme();
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!host.current) return;
+    let dispose: (() => void) | undefined;
+    const frame = requestAnimationFrame(() => {
+      defineYamlThemes(monaco);
+      const diff = monaco.editor.createDiffEditor(host.current!, {
+        theme: theme === "light" ? THEME_LIGHT_ID : THEME_DARK_ID,
+        readOnly: true, renderSideBySide: false, automaticLayout: true, minimap: { enabled: false },
+      });
+      const before = monaco.editor.createModel(original, language);
+      const after = monaco.editor.createModel(modified, language);
+      diff.setModel({ original: before, modified: after });
+      dispose = () => {
+        diff.setModel(null);
+        diff.dispose();
+        before.dispose();
+        after.dispose();
+      };
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      dispose?.();
+    };
+  }, [theme, original, modified, language]);
+  return <>
+    <div style={{ marginTop: 10, color: "var(--wl-text-secondary)", fontSize: 12 }}>原内容 → 本次修改</div>
+    <div ref={host} style={{ height: "36vh" }} />
+  </>;
+}
