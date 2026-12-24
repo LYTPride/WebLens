@@ -114,9 +114,11 @@ tar -czf "${TARBALL}" -C "${STAGING}" "${RELEASE_NAME}"
 rm -rf "${STAGING}"
 
 echo ""
+# 读完整份清单，只展示前 20 行，避免提前关闭管道让 tar 收到 SIGPIPE。
+preview="$(tar -tzf "${TARBALL}" | sed -n '1,20p')"
 echo "=== 完成 ==="
 echo "部署包: ${TARBALL}"
 echo "解压后目录结构:"
-tar -tzf "${TARBALL}" | head -20
+printf '%s\n' "${preview}"
 echo "..."
 echo "部署: tar -xzf ${RELEASE_NAME}-${VERSION}.tar.gz && cd ${RELEASE_NAME} && ./scripts/init.sh && ./scripts/weblens-start.sh"

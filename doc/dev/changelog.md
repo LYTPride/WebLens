@@ -4,6 +4,7 @@
 
 ## 2026-12-24
 
+- 修复 `scripts/build-release.sh` 预览清单时因管道提前关闭而返回 `141` 的问题。脚本读取完整清单后仅展示前 20 条路径，保留 `pipefail`，读取失败时返回非零状态且不打印完成提示。
 - 更新 Axios 至 1.23.0、Vite 至 6.4.6，刷新前端锁文件。开发环境按锁文件运行 `npm ci`，避免本地依赖与发布构建不一致。
 - 更新 `golang.org/x/net` 至 0.64.0、`golang.org/x/crypto` 至 0.60.0、`golang.org/x/oauth2` 至 0.27.0、`github.com/moby/spdystream` 至 0.5.1。将代码直接引用的 `x/crypto`、`modernc.org/sqlite` 和 `sigs.k8s.io/yaml` 列为直接依赖。
 - 后端最低 Go 版本升至 1.26，默认工具链为 Go 1.26.12。离线构建环境需提前准备相应工具链和模块缓存。

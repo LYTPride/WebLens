@@ -52,7 +52,7 @@ npm run dev
 
 脚本生成 Linux amd64 后端、构建前端并输出 `release/weblens-v1.3.0.tar.gz`。它会替换 `server/bin/weblens-server` 和 `web/dist`。在其他平台继续本地开发前，请重新构建本机后端。
 
-若末尾预览文件清单时退出码为 `141`，请检查构建日志。脚本启用 `pipefail`，`tar -tzf ... | head -20` 中的 `head` 提前退出可能使 `tar` 收到 SIGPIPE。先运行 `tar -tzf release/weblens-v1.3.0.tar.gz >/dev/null` 检查压缩包能否完整读取，再在独立目录验证启动和首页。自动化流程应保留失败信号，不能仅凭压缩包存在就判定发布成功。
+脚本会读取完整的压缩包清单，成功后打印「完成」、前 20 条路径和部署命令。自动化流程请检查脚本退出码。若打包失败，可运行 `tar -tzf release/weblens-v1.3.0.tar.gz >/dev/null` 单独检查归档能否完整读取。部署前请在独立目录验证解压、启动和首页访问。
 
 ### 安装发布包
 
