@@ -31,11 +31,13 @@ export const InputDialog: React.FC<InputDialogProps> = ({
 }) => {
   const [value, setValue] = useState(initialValue);
   const [submitting, setSubmitting] = useState(false);
+  const [failure, setFailure] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
       setValue(initialValue);
+      setFailure("");
       setSubmitting(false);
       const id = requestAnimationFrame(() => {
         inputRef.current?.focus();
@@ -52,6 +54,8 @@ export const InputDialog: React.FC<InputDialogProps> = ({
       setSubmitting(true);
       const r = await Promise.resolve(onConfirm(v));
       if (r !== false) onClose();
+    } catch (e: any) {
+      setFailure(e?.response?.data?.error ?? e?.message ?? "提交失败");
     } finally {
       setSubmitting(false);
     }
@@ -61,7 +65,7 @@ export const InputDialog: React.FC<InputDialogProps> = ({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !submitting) onClose();
-      if (e.key === "Enter" && !submitting) void submit();
+      if (e.key === "Enter" && !e.isComposing && !submitting && e.target === inputRef.current) void submit();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -110,7 +114,7 @@ export const InputDialog: React.FC<InputDialogProps> = ({
           value={value}
           placeholder={placeholder}
           disabled={submitting}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => { setFailure(""); setValue(e.target.value); }}
           style={{
             width: "100%",
             boxSizing: "border-box",
@@ -123,6 +127,7 @@ export const InputDialog: React.FC<InputDialogProps> = ({
             marginBottom: 16,
           }}
         />
+        {failure && <div role="alert" style={{ color: "var(--wl-status-error-text)", fontSize: 13, marginBottom: 12, overflowWrap: "anywhere" }}>{failure}</div>}
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button
             type="button"

@@ -27,6 +27,8 @@
 
 ## 快速开始
 
+从源码构建时，后端要求 Go 1.26 或更高版本，`server/go.mod` 指定的工具链为 Go 1.26.12。离线构建或禁用工具链自动下载时，请提前准备 Go 1.26.12 或更新的兼容版本。前端开发和测试建议使用 Node.js 24 与 npm。使用已构建的发布包无需安装这些工具。
+
 ### 1) 后端启动
 
 首次部署或从旧版本升级后，先初始化管理员和 SQLite 配置库：
@@ -51,7 +53,7 @@
 
 ```bash
 cd server
-go mod tidy
+go mod download
 go run ./cmd/weblens
 ```
 
@@ -59,11 +61,11 @@ go run ./cmd/weblens
 
 ```bash
 cd web
-npm install
+npm ci
 npm run dev
 ```
 
-前端依赖安装后会执行 `postinstall` 脚本，对 Monaco 做与换行相关的兼容性处理；编辑页需 **本地 Monaco 包**（见 `web/src/monaco/monacoInit.ts`），勿依赖外网 CDN。若编辑页长期 **Loading...**，请重新执行 `npm install` / `npm run build`。
+前端依赖安装后会执行 `postinstall` 脚本，对 Monaco 做与换行相关的兼容性处理；编辑页需 **本地 Monaco 包**（见 `web/src/monaco/monacoInit.ts`），勿依赖外网 CDN。若编辑页长期 **Loading...**，请重新执行 `npm ci` 和 `npm run build`。
 
 ### 3) 浏览器访问
 

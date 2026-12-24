@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   deleteInContainer,
   downloadContainerArchiveBlob,
@@ -14,6 +14,11 @@ import {
   formatTransferBytes,
   type TransferTask,
 } from "./FileTransferTasksPanel";
+import { ResizableTh } from "./ResizableTh";
+import { ResourceTableBody } from "./ResourceTableBody";
+import { sortByState, type ResourceListSortState } from "../utils/resourceListSort";
+import { ShellIcon } from "./ShellIcon";
+import { WlPortal } from "./portal/WlPortal";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { InputDialog } from "./InputDialog";
 import { trackUsage } from "../utils/usageAnalytics";
@@ -23,12 +28,20 @@ type Props = {
   namespace: string;
   pod: string;
   container: string;
-  /** 初始路径；若提供 path/onPathChange，则作为受控组件由外部管理 */
-  defaultPath?: string;
-  path?: string;
-  onPathChange?: (p: string) => void;
-  onToast?: (msg: string) => void;
+  expanded: boolean;
 };
+
+type FileSortKey = "name" | "type" | "size" | "group" | "mtime";
+const fileCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+function fileSortValue(item: ContainerFileEntry, key: FileSortKey) {
+  switch (key) {
+    case "size": return item.type === "file" && item.size >= 0 ? item.size : undefined;
+    case "mtime": return item.mtime != null && item.mtime >= 0 ? item.mtime : undefined;
+    case "group": return item.group ?? item.gid?.toString();
+    default: return item[key];
+  }
+}
 
 function joinPath(dir: string, name: string): string {
   if (!dir) return name;
@@ -61,34 +74,41 @@ export const FileManagerPanel: React.FC<Props> = ({
   namespace,
   pod,
   container,
-  defaultPath = "/",
-  path,
-  onPathChange,
-  onToast,
+  expanded,
 }) => {
-  const [innerPath, setInnerPath] = useState(defaultPath);
-  const currentPath = path ?? innerPath;
-  const setCurrentPath = useCallback(
-    (p: string) => {
-      if (onPathChange) onPathChange(p);
-      else setInnerPath(p);
-    },
-    [onPathChange],
-  );
+  const [currentPath, setCurrentPath] = useState("/");
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision((n) => n + 1);
   const [pathInput, setPathInput] = useState(currentPath);
   const [addressBarMode, setAddressBarMode] = useState<"breadcrumb" | "edit">("breadcrumb");
   const [items, setItems] = useState<ContainerFileEntry[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [sort, setSort] = useState<ResourceListSortState<FileSortKey>>(null);
+  const sortedItems = useMemo(() => sortByState(items, sort, (a, b, key) => {
+    const left = fileSortValue(a, key);
+    const right = fileSortValue(b, key);
+    // sortByState 会反转降序比较结果，始终把显示为「-」的条目留在末尾。
+    if (left == null || right == null) {
+      return (Number(left == null) - Number(right == null)) * (sort?.direction === "desc" ? -1 : 1);
+    }
+    return typeof left === "number" && typeof right === "number"
+      ? left - right : fileCollator.compare(String(left), String(right));
+  }), [items, sort]);
+  const sortHeader = (key: FileSortKey, label: string) => (
+    <ResizableTh label={label} sort={{
+      direction: sort?.key === key ? sort.direction : null,
+      onChange: direction => setSort({ key, direction }),
+    }} />
+  );
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [selected, setSelected] = useState(new Set<string>());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fileTableHeaderSelectRef = useRef<HTMLInputElement | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const [transferTasks, setTransferTasks] = useState<TransferTask[]>([]);
   const skipAddressBlurRef = useRef(false);
-  // 仅用于区分：地址栏手动确认路径后的跳转失败，需要显示更友好的固定提示语
-  const manualEnterPendingRef = useRef(false);
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deletePaths, setDeletePaths] = useState<string[]>([]);
+  const [deleteError, setDeleteError] = useState("");
   const [inputDialog, setInputDialog] = useState<
     | null
     | {
@@ -99,20 +119,12 @@ export const FileManagerPanel: React.FC<Props> = ({
         placeholder?: string;
       }
   >(null);
-  const inputDialogRef = useRef(inputDialog);
-  inputDialogRef.current = inputDialog;
+  const crumbsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const init = path ?? defaultPath;
-    setInnerPath(init);
-    setPathInput(init);
-    setSelected({});
-    setAddressBarMode("breadcrumb");
-  }, [clusterId, namespace, pod, container, defaultPath, path]);
-
-  useEffect(() => {
-    setPathInput(currentPath);
-  }, [currentPath]);
+    const crumbs = crumbsRef.current;
+    if (crumbs) crumbs.scrollLeft = crumbs.scrollWidth;
+  }, [currentPath, addressBarMode, expanded]);
 
   const enterAddressEditMode = useCallback(() => {
     setPathInput(currentPath);
@@ -133,13 +145,19 @@ export const FileManagerPanel: React.FC<Props> = ({
   const commitPathFromAddressInput = useCallback(() => {
     skipAddressBlurRef.current = true;
     const next = pathInput.trim() || "/";
-    manualEnterPendingRef.current = true;
-    setCurrentPath(next);
+    const parts: string[] = [];
+    for (const part of (next.startsWith("/") ? next : joinPath(currentPath, next)).split("/")) {
+      if (part === "..") parts.pop();
+      else if (part && part !== ".") parts.push(part);
+    }
+    const destination = "/" + parts.join("/");
+    if (destination === currentPath) refresh();
+    else setCurrentPath(destination);
     setAddressBarMode("breadcrumb");
     queueMicrotask(() => {
       skipAddressBlurRef.current = false;
     });
-  }, [pathInput, setCurrentPath]);
+  }, [pathInput, currentPath]);
 
   const cancelAddressEdit = useCallback(() => {
     setPathInput(currentPath);
@@ -151,49 +169,32 @@ export const FileManagerPanel: React.FC<Props> = ({
     cancelAddressEdit();
   }, [cancelAddressEdit]);
 
-  const refresh = useCallback(async () => {
+  useLayoutEffect(() => {
+    if (!expanded) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setItems([]);
+    setSelected(new Set());
     setLoading(true);
     setError(null);
-    try {
-      const res = await listContainerFiles(clusterId, namespace, pod, container, currentPath);
-      setItems(res.items || []);
-      setSelected({});
-    } catch (e: any) {
-      if (manualEnterPendingRef.current) {
-        setError("路径不存在，请检查");
-      } else {
-        setError(e?.response?.data?.error ?? e?.message ?? "加载目录失败");
-      }
-    } finally {
-      manualEnterPendingRef.current = false;
-      setLoading(false);
-    }
-  }, [clusterId, namespace, pod, container, currentPath]);
+    listContainerFiles(clusterId, namespace, pod, container, currentPath, signal)
+      .then((res) => {
+        if (!signal.aborted) setItems(res.items || []);
+      })
+      .catch((e) => {
+        if (!signal.aborted) setError(e?.response?.data?.error ?? e?.message ?? "加载目录失败");
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [clusterId, namespace, pod, container, currentPath, expanded, revision]);
 
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
-
-  const selectedPaths = useMemo(() => {
-    const names = Object.keys(selected).filter((k) => selected[k]);
-    return names.map((name) => joinPath(currentPath, name));
-  }, [selected, currentPath]);
-
-  /** 勾选项在当前列表中的 size 之和；任一项缺失或 size&lt;0 则不做 tar 进度估算 */
-  const selectedListBytesForTarEstimate = useMemo(() => {
-    const names = new Set(Object.keys(selected).filter((k) => selected[k]));
-    if (names.size === 0) return { ok: false as const, bytes: 0 };
-    let sum = 0;
-    for (const n of names) {
-      const it = items.find((i) => i.name === n);
-      if (!it || it.size < 0) return { ok: false as const, bytes: 0 };
-      sum += it.size;
-    }
-    if (sum <= 0) return { ok: false as const, bytes: 0 };
-    return { ok: true as const, bytes: sum };
-  }, [items, selected]);
-
-  const canRename = useMemo(() => Object.keys(selected).filter((k) => selected[k]).length === 1, [selected]);
+  const selectedPaths = useMemo(
+    () => Array.from(selected, (name) => joinPath(currentPath, name)),
+    [selected, currentPath],
+  );
+  const canRename = selected.size === 1;
 
   const breadcrumbs = useMemo(() => {
     const clean = (currentPath || "/").replace(/\/+$/, "") || "/";
@@ -208,35 +209,11 @@ export const FileManagerPanel: React.FC<Props> = ({
     return crumbs;
   }, [currentPath]);
 
-  /** 与 Pod 列表表头一致：未选/半选 → 全选当前可见；已全选 → 清空当前可见 */
-  const toggleVisibleSelection = useCallback(() => {
-    const vis = items.map((it) => it.name);
-    setSelected((prev) => {
-      const next = { ...prev };
-      const allOn = vis.length > 0 && vis.every((n) => next[n]);
-      if (allOn) vis.forEach((n) => {
-        delete next[n];
-      });
-      else vis.forEach((n) => {
-        next[n] = true;
-      });
-      return next;
-    });
-  }, [items]);
-
+  const allSelected = items.length > 0 && selected.size === items.length;
   useEffect(() => {
     const el = fileTableHeaderSelectRef.current;
-    if (!el) return;
-    const vis = items.map((it) => it.name);
-    if (vis.length === 0) {
-      el.checked = false;
-      el.indeterminate = false;
-      return;
-    }
-    const nSel = vis.filter((n) => selected[n]).length;
-    el.checked = nSel === vis.length;
-    el.indeterminate = nSel > 0 && nSel < vis.length;
-  }, [items, selected]);
+    if (el) el.indeterminate = selected.size > 0 && !allSelected;
+  }, [allSelected, selected]);
 
   const sizeText = (n: number) => {
     if (n == null || n < 0) return "-";
@@ -264,9 +241,9 @@ export const FileManagerPanel: React.FC<Props> = ({
 
   const doDownload = async () => {
     if (selectedPaths.length === 0) return;
-    const estimateBytes = selectedListBytesForTarEstimate.ok
-      ? selectedListBytesForTarEstimate.bytes
-      : 0;
+    const entries = items.filter((entry) => selected.has(entry.name));
+    const estimateBytes = entries.every((entry) => entry.type === "file" && entry.size >= 0)
+      ? entries.reduce((sum, entry) => sum + entry.size, 0) : 0;
     const label =
       selectedPaths.length === 1
         ? selectedPaths[0].replace(/^.*\//, "") || "download.tar"
@@ -382,7 +359,6 @@ export const FileManagerPanel: React.FC<Props> = ({
           };
         }),
       );
-      onToast?.("下载完成");
       trackUsage({
         event: "download_file",
         resource: "pod",
@@ -405,30 +381,29 @@ export const FileManagerPanel: React.FC<Props> = ({
             : t,
         ),
       );
-      scheduleRemoveTransferTask(id);
     }
   };
 
   const requestDelete = () => {
     if (selectedPaths.length === 0) return;
-    setDeleteConfirmOpen(true);
+    setDeleteError("");
+    setDeletePaths(selectedPaths);
   };
 
   const executeDelete = async () => {
-    const paths = selectedPaths;
-    if (paths.length === 0) return;
+    if (!deletePaths.length) return;
+    setDeleteError("");
     try {
-      await deleteInContainer(clusterId, namespace, pod, container, paths);
-      onToast?.("删除成功");
+      await deleteInContainer(clusterId, namespace, pod, container, deletePaths);
       refresh();
     } catch (e: any) {
-      setError(e?.response?.data?.error ?? e?.message ?? "删除失败");
+      setDeleteError(e?.response?.data?.error ?? e?.message ?? "删除失败");
       throw e;
     }
   };
 
   const requestRename = () => {
-    const one = Object.keys(selected).find((k) => selected[k]);
+    const one = Array.from(selected)[0];
     if (!one) return;
     setInputDialog({
       kind: "rename",
@@ -471,11 +446,14 @@ export const FileManagerPanel: React.FC<Props> = ({
           const effTotal = total != null && total > 0 ? total : knownTotal;
           const pct =
             effTotal != null && effTotal > 0
-              ? Math.min(100, Math.round((loaded / effTotal) * 100))
+              ? Math.min(99, Math.round((loaded / effTotal) * 100))
               : null;
           setTransferTasks((prev) =>
             prev.map((x) =>
-              x.id === id ? { ...x, loaded, total: effTotal, percent: pct } : x,
+              x.id === id && x.status === "running"
+                ? { ...x, loaded, total: effTotal, percent: pct,
+                    detail: effTotal && loaded >= effTotal ? "正在写入容器…" : undefined }
+                : x,
             ),
           );
         },
@@ -488,12 +466,12 @@ export const FileManagerPanel: React.FC<Props> = ({
                 status: "success",
                 percent: x.percent != null ? 100 : null,
                 loaded: file.size,
-                total: file.size > 0 ? file.size : x.loaded,
+                total: file.size,
+                detail: undefined,
               }
             : x,
         ),
       );
-      onToast?.("上传成功");
       trackUsage({
         event: "upload_file",
         resource: "pod",
@@ -509,53 +487,33 @@ export const FileManagerPanel: React.FC<Props> = ({
       setTransferTasks((prev) =>
         prev.map((x) => (x.id === id ? { ...x, status: "error", percent: null, detail: msg } : x)),
       );
-      scheduleRemoveTransferTask(id);
     }
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
-      <div style={{ padding: "10px 12px", borderBottom: "1px solid var(--wl-border-table-row)" }}>
-        <div
-          role="group"
-          aria-label="路径地址栏"
+    <div className="wl-files">
+      <div className="wl-file-navigation">
+        <button type="button" className="wl-shell-button" title="上一级" disabled={currentPath === "/"}
+          onClick={() => setCurrentPath(parentPath(currentPath))}><ShellIcon name="up" /></button>
+        <div role="group" aria-label="路径地址栏" className="wl-file-address"
           onDoubleClick={(e) => {
-            if ((e.target as HTMLElement).closest("button[data-crumb]")) return;
-            enterAddressEditMode();
-          }}
-          style={{
-            ...addressBarShellStyle,
-            cursor: addressBarMode === "breadcrumb" ? "default" : "text",
-          }}
-        >
-          <span style={addressBarIconStyle} aria-hidden>
-            📁
-          </span>
+            if (!(e.target as HTMLElement).closest("button[data-crumb]")) enterAddressEditMode();
+          }}>
           {addressBarMode === "breadcrumb" ? (
-            <div
-              style={{
-                flex: 1,
-                minWidth: 0,
-                display: "flex",
-                alignItems: "center",
-                overflowX: "auto",
-                padding: "4px 8px 4px 0",
-                gap: 2,
-              }}
-            >
+            <div ref={crumbsRef} className="wl-file-crumbs">
               {breadcrumbs.map((b, idx) => (
                 <React.Fragment key={b.path}>
                   <button
                     type="button"
                     data-crumb
                     onClick={() => setCurrentPath(b.path)}
-                    style={crumbBtnStyle}
+                    aria-current={idx === breadcrumbs.length - 1 ? "location" : undefined}
                     title={b.path}
                   >
                     {b.name}
                   </button>
                   {idx < breadcrumbs.length - 1 && (
-                    <span style={crumbSepStyle} aria-hidden>
+                    <span aria-hidden>
                       ›
                     </span>
                   )}
@@ -581,7 +539,7 @@ export const FileManagerPanel: React.FC<Props> = ({
               onChange={(e) => setPathInput(e.target.value)}
               onBlur={onAddressBarBlur}
               onKeyDown={(e) => {
-                if (e.key === "Enter") {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   commitPathFromAddressInput();
                 } else if (e.key === "Escape") {
@@ -596,64 +554,35 @@ export const FileManagerPanel: React.FC<Props> = ({
               placeholder="/app/logs"
               spellCheck={false}
               autoComplete="off"
-              style={addressInputStyle}
+              aria-label="目录路径"
             />
           )}
+          {addressBarMode === "breadcrumb" && (
+            <button type="button" className="wl-shell-button" title="输入完整路径" onClick={enterAddressEditMode}>
+              <ShellIcon name="edit" />
+            </button>
+          )}
         </div>
+        <button type="button" className="wl-shell-button" onClick={refresh} title="刷新"><ShellIcon name="refresh" /></button>
       </div>
 
-      <div
-        style={{
-          padding: "6px 8px",
-          display: "flex",
-          flexWrap: "nowrap",
-          gap: 4,
-          overflowX: "auto",
-          borderBottom: "1px solid var(--wl-border-table-row)",
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => {
-            const up = parentPath(currentPath);
-            setCurrentPath(up);
-          }}
-          style={toolBtnStyle(false)}
-        >
-          ↑ 上一级
+      <div className="wl-file-tools">
+        <button type="button" onClick={() => fileInputRef.current?.click()} disabled={loading || !!error}>
+          <ShellIcon name="upload" />上传
         </button>
-        <button type="button" onClick={refresh} style={toolBtnStyle(false)}>
-          刷新
+        <button type="button" onClick={doDownload} disabled={!selected.size}>
+          <ShellIcon name="download" />下载
         </button>
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          style={toolBtnStyle(false)}
-        >
-          上传
+        <button type="button" onClick={requestMkdir} disabled={loading || !!error}>
+          <ShellIcon name="plus" />新建文件夹
         </button>
-        <button
-          type="button"
-          onClick={doDownload}
-          style={toolBtnStyle(selectedPaths.length === 0)}
-          disabled={selectedPaths.length === 0}
-        >
-          下载
+        <button type="button" onClick={requestRename} disabled={!canRename}>
+          <ShellIcon name="edit" />重命名
         </button>
-        <button
-          type="button"
-          onClick={requestDelete}
-          style={toolBtnStyle(selectedPaths.length === 0)}
-          disabled={selectedPaths.length === 0}
-        >
-          删除
+        <button type="button" onClick={requestDelete} disabled={!selected.size} className="wl-file-delete">
+          <ShellIcon name="delete" />删除
         </button>
-        <button type="button" onClick={requestRename} style={toolBtnStyle(!canRename)} disabled={!canRename}>
-          重命名
-        </button>
-        <button type="button" onClick={requestMkdir} style={toolBtnStyle(false)}>
-          新建文件夹
-        </button>
+        {selected.size > 0 && <span>已选 {selected.size} 项</span>}
         <input
           ref={fileInputRef}
           type="file"
@@ -669,237 +598,104 @@ export const FileManagerPanel: React.FC<Props> = ({
 
       <FileTransferTasksPanel tasks={transferTasks} onDismissTask={removeTransferTask} />
 
-      {error && (
-        <div style={{ padding: "8px 12px", color: "var(--wl-status-error-text)", fontSize: 12, borderBottom: "1px solid var(--wl-border-table-row)" }}>
-          {error}
-        </div>
-      )}
-
-      <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+      <div className="wl-file-list">
+        <table aria-label="容器文件" aria-busy={loading}>
           <thead>
             <tr>
-              <th className="wl-table-sticky-head" style={{ ...th, width: 36, textAlign: "center" }}>
+              <th>
                 <input
                   ref={fileTableHeaderSelectRef}
                   type="checkbox"
                   aria-label="全选当前可见文件与文件夹"
-                  onChange={toggleVisibleSelection}
+                  disabled={!items.length}
+                  checked={allSelected}
+                  onChange={() => setSelected(new Set(allSelected ? [] : items.map((it) => it.name)))}
                 />
               </th>
-              <th style={th}>名称</th>
-              <th style={th}>类型</th>
-              <th style={th}>大小</th>
-              <th style={{ ...th, whiteSpace: "nowrap" }}>修改时间</th>
+              {sortHeader("name", "名称")}
+              {sortHeader("type", "类型")}
+              {sortHeader("size", "大小")}
+              {sortHeader("group", "属组")}
+              <th>权限</th>
+              {sortHeader("mtime", "修改时间")}
             </tr>
           </thead>
-          <tbody className="wl-table-body">
-            {loading && (
-              <tr className="wl-table-row">
-                <td colSpan={5} style={{ ...td, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                  加载中…
+          <ResourceTableBody rows={sortedItems} sort={sort} inputs={it => [selected.has(it.name)]}
+            placeholder={!items.length && (
+              <tr data-placeholder=""><td colSpan={7} className="wl-file-message">
+                {loading ? "加载中…" : error ? <span role="alert">{error}</span> : "空目录"}
+              </td></tr>
+            )}>
+            {it => (
+              <tr className="wl-table-row" data-selected={selected.has(it.name)}>
+                <td>
+                  <input type="checkbox" checked={selected.has(it.name)} aria-label={"选择 " + it.name}
+                    onChange={() => setSelected((prev) => {
+                      const next = new Set(prev);
+                      if (!next.delete(it.name)) next.add(it.name);
+                      return next;
+                    })} />
                 </td>
+                <td>
+                  {it.type === "dir" ? (
+                    <button type="button" className="wl-file-name" title={it.name}
+                      onClick={() => setCurrentPath(joinPath(currentPath, it.name))}>
+                      <ShellIcon name="folder" /><span>{it.name}</span>
+                    </button>
+                  ) : (
+                    <span className="wl-file-name" title={it.name}><ShellIcon name="file" /><span>{it.name}</span></span>
+                  )}
+                </td>
+                <td>{it.type}</td>
+                <td>{it.type === "dir" ? "-" : sizeText(it.size)}</td>
+                <td className="wl-file-group" title={it.group && it.gid != null ? `${it.group} (GID ${it.gid})` : it.group || it.gid?.toString()}>
+                  {it.group ?? it.gid ?? "-"}
+                </td>
+                <td className="wl-file-permissions">{it.permissions || "-"}</td>
+                <td>{formatFileMtimeUnix(it.mtime)}</td>
               </tr>
             )}
-            {!loading && items.length === 0 && (
-              <tr className="wl-table-row">
-                <td colSpan={5} style={{ ...td, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                  空目录
-                </td>
-              </tr>
-            )}
-            {!loading &&
-              items.map((it) => (
-                <tr key={it.name} className="wl-table-row" style={{ borderBottom: "1px solid var(--wl-border-table-row)" }}>
-                  <td style={{ ...td, textAlign: "center" }} onClick={(e) => e.stopPropagation()}>
-                    <input
-                      type="checkbox"
-                      checked={!!selected[it.name]}
-                      onChange={(e) => setSelected((prev) => ({ ...prev, [it.name]: e.target.checked }))}
-                    />
-                  </td>
-                  <td
-                    style={{ ...td, cursor: it.type === "dir" ? "pointer" : "default", color: "var(--wl-text-heading)" }}
-                    onClick={() => {
-                      if (it.type !== "dir") return;
-                      setCurrentPath(joinPath(currentPath, it.name));
-                    }}
-                    title={it.type === "dir" ? "点击进入目录" : it.name}
-                  >
-                    <span
-                      style={{
-                        marginRight: 6,
-                        color: it.type === "dir" ? "var(--wl-accent-sky)" : "var(--wl-text-secondary)",
-                      }}
-                    >
-                      {it.type === "dir" ? "📁" : "📄"}
-                    </span>
-                    {it.name}
-                  </td>
-                  <td style={{ ...td, color: "var(--wl-text-secondary)" }}>{it.type === "dir" ? "dir" : "file"}</td>
-                  <td style={{ ...td, color: "var(--wl-text-secondary)" }}>{it.type === "dir" ? "-" : sizeText(it.size)}</td>
-                  <td style={{ ...td, color: "var(--wl-text-secondary)", whiteSpace: "nowrap" }}>
-                    {formatFileMtimeUnix(it.mtime)}
-                  </td>
-                </tr>
-              ))}
-          </tbody>
+          </ResourceTableBody>
         </table>
       </div>
 
-      <ConfirmDialog
-        clusterId={clusterId}
-        open={deleteConfirmOpen}
-        title={
-          selectedPaths.length === 1
-            ? "确认删除 1 项？"
-            : `确认删除 ${selectedPaths.length} 项？`
-        }
-        description={`将从 ${namespace}/${pod} 的容器 ${container} 永久删除所选路径，请谨慎操作。`}
-        items={selectedPaths}
-        variant="danger"
-        zIndex={200}
-        onClose={() => setDeleteConfirmOpen(false)}
-        onConfirm={executeDelete}
-      />
-      <InputDialog
-        open={!!inputDialog}
-        title={inputDialog?.title ?? ""}
-        label={inputDialog?.label}
-        initialValue={inputDialog?.initialValue ?? ""}
-        placeholder={inputDialog?.placeholder}
-        zIndex={200}
-        onClose={() => setInputDialog(null)}
-        onConfirm={async (value) => {
-          const dlg = inputDialogRef.current;
-          if (!dlg) return false;
-          if (dlg.kind === "rename") {
-            const orig = dlg.initialValue;
-            if (!value.trim() || value.trim() === orig) return false;
-            try {
-              await renameInContainer(
-                clusterId,
-                namespace,
-                pod,
-                container,
-                joinPath(currentPath, orig),
-                joinPath(currentPath, value.trim()),
-              );
-              onToast?.("重命名成功");
-              refresh();
-            } catch (e: any) {
-              setError(e?.response?.data?.error ?? e?.message ?? "重命名失败");
-              throw e;
+      <WlPortal>
+        <ConfirmDialog
+          clusterId={clusterId}
+          open={deletePaths.length > 0}
+          title={`确认删除 ${deletePaths.length} 项？`}
+          description={`将从 ${namespace}/${pod} 的容器 ${container} 永久删除所选路径，请谨慎操作。`}
+          items={deletePaths}
+          variant="danger"
+          onClose={() => setDeletePaths([])}
+          onConfirm={executeDelete}
+        >
+          {deleteError && <span role="alert" style={{ color: "var(--wl-status-error-text)", overflowWrap: "anywhere" }}>{deleteError}</span>}
+        </ConfirmDialog>
+        <InputDialog
+          open={!!inputDialog}
+          title={inputDialog?.title ?? ""}
+          label={inputDialog?.label}
+          initialValue={inputDialog?.initialValue ?? ""}
+          placeholder={inputDialog?.placeholder}
+          onClose={() => setInputDialog(null)}
+          onConfirm={async (value) => {
+            if (!inputDialog) return false;
+            if (!value || value === "." || value === ".." || value.includes("/")) {
+              throw new Error("请输入单个有效名称，不能使用 .、.. 或包含 /");
             }
-          } else {
-            if (!value.trim()) return false;
-            try {
-              await mkdirInContainer(
-                clusterId,
-                namespace,
-                pod,
-                container,
-                joinPath(currentPath, value.trim()),
-              );
-              onToast?.("文件夹已创建");
-              refresh();
-            } catch (e: any) {
-              setError(e?.response?.data?.error ?? e?.message ?? "创建失败");
-              throw e;
+            const destination = joinPath(currentPath, value);
+            if (inputDialog.kind === "rename") {
+              if (value === inputDialog.initialValue) return;
+              await renameInContainer(clusterId, namespace, pod, container,
+                joinPath(currentPath, inputDialog.initialValue), destination);
+            } else {
+              await mkdirInContainer(clusterId, namespace, pod, container, destination);
             }
-          }
-        }}
-      />
+            refresh();
+          }}
+        />
+      </WlPortal>
     </div>
   );
-};
-
-const addressBarShellStyle: React.CSSProperties = {
-  display: "flex",
-  alignItems: "stretch",
-  minHeight: 34,
-  borderRadius: 6,
-  border: "1px solid var(--wl-border-strong)",
-  backgroundColor: "var(--wl-bg-elevated)",
-  overflow: "hidden",
-};
-
-const addressBarIconStyle: React.CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  paddingLeft: 10,
-  paddingRight: 2,
-  color: "var(--wl-text-muted)",
-  fontSize: 14,
-  flexShrink: 0,
-  userSelect: "none",
-};
-
-const crumbBtnStyle: React.CSSProperties = {
-  border: "none",
-  background: "transparent",
-  color: "var(--wl-accent-sky)",
-  cursor: "pointer",
-  fontSize: 12,
-  padding: "4px 6px",
-  borderRadius: 4,
-  fontWeight: 500,
-  whiteSpace: "nowrap",
-  flexShrink: 0,
-};
-
-const crumbSepStyle: React.CSSProperties = {
-  color: "var(--wl-text-muted)",
-  fontSize: 13,
-  fontWeight: 600,
-  userSelect: "none",
-  flexShrink: 0,
-  padding: "0 1px",
-};
-
-const addressInputStyle: React.CSSProperties = {
-  flex: 1,
-  minWidth: 0,
-  border: "none",
-  outline: "none",
-  backgroundColor: "var(--wl-bg-table)",
-  color: "var(--wl-text-primary)",
-  fontSize: 12,
-  padding: "6px 10px",
-  fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-};
-
-const toolBtn: React.CSSProperties = {
-  padding: "3px 7px",
-  borderRadius: 6,
-  border: "1px solid var(--wl-border-strong)",
-  backgroundColor: "var(--wl-bg-control)",
-  color: "var(--wl-text-primary)",
-  cursor: "pointer",
-  fontSize: 11,
-  whiteSpace: "nowrap",
-  flexShrink: 0,
-};
-
-const toolBtnStyle = (disabled: boolean): React.CSSProperties => ({
-  ...toolBtn,
-  cursor: disabled ? "not-allowed" : "pointer",
-  opacity: disabled ? 0.45 : 1,
-  backgroundColor: disabled ? "var(--wl-bg-button-disabled)" : toolBtn.backgroundColor,
-  color: disabled ? "var(--wl-text-muted)" : toolBtn.color,
-});
-
-const th: React.CSSProperties = {
-  textAlign: "left",
-  padding: "8px 10px",
-  borderBottom: "1px solid var(--wl-border-sidebar)",
-  color: "var(--wl-text-secondary)",
-  position: "sticky",
-  top: 0,
-  backgroundColor: "var(--wl-bg-table)",
-  zIndex: 1,
-};
-
-const td: React.CSSProperties = {
-  padding: "8px 10px",
 };

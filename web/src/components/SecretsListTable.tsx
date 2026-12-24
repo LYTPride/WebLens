@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from "react";
 import type { SecretSummary } from "../api";
 import { useResourceListColumnResize } from "../resourceList/useResourceListColumnResize";
-import { creationTimestampToAgeSeconds, formatAgeFromMetadata } from "../utils/k8sCreationTimestamp";
+import { creationTimestampToAgeSeconds } from "../utils/k8sCreationTimestamp";
 import { sortByState, type ResourceListSortState } from "../utils/resourceListSort";
+import { ListAgeCell } from "./ListAge";
+import { ResourceTableBody, useRowActions } from "./ResourceTableBody";
 import { ResizableTh } from "./ResizableTh";
 import { ResourceRowMenu, ResourceRowMenuItem } from "./ResourceRowMenu";
 import { CopyIcon } from "./icons/CopyIcon";
@@ -74,11 +76,18 @@ export function SecretsListTable({
   const { columnWidths, beginResize, totalDataWidth } = useResourceListColumnResize({
     columnKeys: columns, defaults, minWidthForKey: () => 62,
   });
-  const rows = sortByState(items, sort, (a, b, key) => compareSecrets(a, b, key, now));
+  const rows = React.useMemo(
+    () => sortByState(items, sort, (a, b, key) => compareSecrets(a, b, key, now)),
+    [items, sort, sort?.key === "age" ? now : 0],
+  );
 
   useEffect(() => {
     if (menuUid && !items.some((item) => item.metadata.uid === menuUid)) setMenuUid(null);
   }, [items, menuUid]);
+
+  const actions = useRowActions({
+    onDescribe, onCopy, onPreview, onRotate, onDelete,
+  });
 
   return (
     <table style={{ width: totalDataWidth, minWidth: "100%", borderCollapse: "collapse", backgroundColor: "var(--wl-bg-table)", tableLayout: "fixed" }}>
@@ -102,16 +111,22 @@ export function SecretsListTable({
           ))}
         </tr>
       </thead>
-      <tbody className="wl-table-body">
-        {(error || rows.length === 0) && (
-          <tr className="wl-table-row">
-            <td colSpan={columns.length} style={{ ...tdStyle, textAlign: "center" }}>
-              {error ? <span role="alert" style={{ color: "var(--wl-status-error-text)" }}>{error}</span>
-                : loading ? "加载中…" : hasFilter ? "没有匹配的 Secret" : "当前作用域下没有 Secret"}
-            </td>
-          </tr>
-        )}
-        {rows.map((secret) => {
+      <ResourceTableBody rows={rows} sort={sort}
+        inputs={(row) => [
+          menuUid === row.metadata.uid, canWrite,
+        ]}
+        placeholder={<>
+          {(error || rows.length === 0) && (
+            <tr data-placeholder="" className="wl-table-row">
+              <td colSpan={columns.length} style={{ ...tdStyle, textAlign: "center" }}>
+                {error ? <span role="alert" style={{ color: "var(--wl-status-error-text)" }}>{error}</span>
+                  : loading ? "加载中…" : hasFilter ? "没有匹配的 Secret" : "当前作用域下没有 Secret"}
+              </td>
+            </tr>
+          )}
+        </>}
+      >
+        {(secret) => {
           const { uid, name, namespace } = secret.metadata;
           const menuOpen = menuUid === uid;
           return (
@@ -123,10 +138,10 @@ export function SecretsListTable({
                       type="button"
                       className="wl-table-hover-copy__truncate"
                       style={{ padding: 0, border: 0, background: "none", color: "inherit", cursor: "pointer" }}
-                      onClick={() => onDescribe(secret)}
+                      onClick={() => actions.current.onDescribe(secret)}
                     >{name}</button>
                   </span>
-                  <button type="button" className="wl-table-hover-copy__btn" aria-label={`复制 Secret 名称：${name}`} onClick={() => onCopy(name)}>
+                  <button type="button" className="wl-table-hover-copy__btn" aria-label={`复制 Secret 名称：${name}`} onClick={() => actions.current.onCopy(name)}>
                     <CopyIcon size={15} />
                   </button>
                 </span>
@@ -135,27 +150,27 @@ export function SecretsListTable({
               <td style={tdStyle} title={secret.type}>{secret.type || "Opaque"}</td>
               <td style={tdStyle}>{secret.keyCount}</td>
               <td style={tdStyle}>{secret.immutable ? "是" : "否"}</td>
-              <td style={tdStyle}>{formatAgeFromMetadata(secret.metadata, now)}</td>
+              <ListAgeCell metadata={secret.metadata} style={tdStyle} />
               <td style={{ ...tdStyle, overflow: "visible" }} onClick={(e) => e.stopPropagation()}>
                 <ResourceRowMenu
                   label={`操作 Secret ${name}`}
                   open={menuOpen}
                   onOpenChange={(open) => setMenuUid(open ? uid : null)}
                 >
-                  <ResourceRowMenuItem icon="✎" onClick={() => { setMenuUid(null); onPreview(secret); }}>
+                  <ResourceRowMenuItem icon="edit" onClick={() => { setMenuUid(null); actions.current.onPreview(secret); }}>
                     查看脱敏 YAML
                   </ResourceRowMenuItem>
                   {canWrite && (
                     <>
                       <ResourceRowMenuItem
-                        icon="⚙"
+                        icon="settings"
                         disabled={secret.immutable || secret.keyCount === 0}
                         title={secret.immutable ? "此 Secret 不可变" : undefined}
-                        onClick={() => { setMenuUid(null); onRotate(secret); }}
+                        onClick={() => { setMenuUid(null); actions.current.onRotate(secret); }}
                       >
                         更新键值
                       </ResourceRowMenuItem>
-                      <ResourceRowMenuItem icon="🗑" danger onClick={() => { setMenuUid(null); onDelete(secret); }}>
+                      <ResourceRowMenuItem icon="delete" danger onClick={() => { setMenuUid(null); actions.current.onDelete(secret); }}>
                         删除
                       </ResourceRowMenuItem>
                     </>
@@ -164,8 +179,8 @@ export function SecretsListTable({
               </td>
             </tr>
           );
-        })}
-      </tbody>
+        }}
+      </ResourceTableBody>
     </table>
   );
 }

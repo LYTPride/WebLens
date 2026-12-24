@@ -1,6 +1,9 @@
+import { PodContainerMenu } from "./PodContainerMenu";
 import { type Operation } from "../utils/operationProgress";
 import React, { Fragment } from "react";
 import { Pod, getPodContainerNames, deletePod, restartStatefulSet, deleteStatefulSet } from "../api";
+import { ListAgeCell } from "./ListAge";
+import { ResourceTableBody, useRowActions } from "./ResourceTableBody";
 import { ResizableTh } from "./ResizableTh";
 import {
   isStatefulSetSortableColumnKey,
@@ -22,6 +25,7 @@ import {
   isHighRestartInStsGroup,
 } from "../utils/statefulsetPods";
 import { getPodStatusInfo } from "../utils/podTableStatus";
+import { ResourceRowMenuItem } from "./ResourceRowMenu";
 import { DropdownMenuPortal } from "./DropdownMenuPortal";
 import { type AuditedActionConfirmRequest } from "./AuditReasonDialog";
 import {
@@ -35,7 +39,6 @@ import {
   secondaryExpandDataCellStyle,
   secondaryExpandTdBase,
 } from "./SecondaryExpandTable";
-import { formatAgeFromMetadata } from "../utils/k8sCreationTimestamp";
 import { trackUsage } from "../utils/usageAnalytics";
 import { CopyIcon } from "./icons/CopyIcon";
 
@@ -61,7 +64,6 @@ interface Props {
   statefulsetMenuOpenKey: string | null;
   statefulsetRowBusyKey: string | null;
   statefulsetStsStatsByKey: Map<string, { owned: Pod[]; stats: ReturnType<typeof buildStatefulSetSortStats>; }>;
-  listAgeNow: number;
   expandedStatefulSetKeys: Set<string>;
   setExpandedStatefulSetKeys: React.Dispatch<React.SetStateAction<Set<string>>>;
   openDescribeForStatefulSet: (s: StatefulSetRow) => void;
@@ -69,7 +71,6 @@ interface Props {
   statefulsetMenuTriggerRef: React.RefObject<HTMLButtonElement>;
   effectiveClusterId: string | null;
   setStatefulsetMenuOpenKey: React.Dispatch<React.SetStateAction<string | null>>;
-  menuItemStyleForDropdown: React.CSSProperties;
   canResourceWrite: boolean;
   setConfirmZero: React.Dispatch<React.SetStateAction<boolean>>;
   setDeployScaleInput: React.Dispatch<React.SetStateAction<string>>;
@@ -88,8 +89,6 @@ interface Props {
   openDescribeForPod: (pod: Pod) => void;
   podMenuTriggerRef: React.RefObject<HTMLButtonElement>;
   setPodMenuOpenKey: React.Dispatch<React.SetStateAction<string | null>>;
-  setPodMenuSubmenu: React.Dispatch<React.SetStateAction<"shell" | "logs" | null>>;
-  podMenuSubmenu: "shell" | "logs" | null;
   canPodExec: boolean;
   openEditTab: (pod: Pod) => void;
   trackOperation: (task: Operation | null) => void;
@@ -100,16 +99,21 @@ interface Props {
 export function StatefulSetsListTable({
   stsTableTotalWidth, stsColumnWidths, statefulsetsListSort, setStatefulsetsListSort,
   beginResizeSts, statefulsetLoading, statefulsetItems, sortedStatefulSets,
-  statefulsetMenuOpenKey, statefulsetRowBusyKey, statefulsetStsStatsByKey, listAgeNow,
+  statefulsetMenuOpenKey, statefulsetRowBusyKey, statefulsetStsStatsByKey,
   expandedStatefulSetKeys, setExpandedStatefulSetKeys, openDescribeForStatefulSet, copyName,
   statefulsetMenuTriggerRef, effectiveClusterId, setStatefulsetMenuOpenKey,
-  menuItemStyleForDropdown, canResourceWrite, setConfirmZero, setDeployScaleInput,
+  canResourceWrite, setConfirmZero, setDeployScaleInput,
   setDeployScaleModal, openAuditedActionConfirm, setStatefulsetRowBusyKey, usageScopeFields,
   setStatefulsetItems, setToastMessage, setError, openEditStatefulSetTab,
   stsPodExpandColumnWidths, beginResizeStsPodExpand, stsPodExpandTotalWidth, podMenuOpenKey,
-  openDescribeForPod, podMenuTriggerRef, setPodMenuOpenKey, setPodMenuSubmenu, podMenuSubmenu,
+  openDescribeForPod, podMenuTriggerRef, setPodMenuOpenKey,
   canPodExec, openEditTab, trackOperation, openForceDelete, openPanelTab,
 }: Props) {
+  const actions = useRowActions({
+    openDescribeForStatefulSet, copyName, openAuditedActionConfirm, usageScopeFields, openEditStatefulSetTab,
+    openDescribeForPod, openEditTab, trackOperation, openForceDelete, openPanelTab,
+  });
+
   return (
     <>
       <table
@@ -155,22 +159,30 @@ export function StatefulSetsListTable({
             ))}
           </tr>
         </thead>
-        <tbody className="wl-table-body">
-          {statefulsetLoading && statefulsetItems.length === 0 && (
-            <tr className="wl-table-row">
-              <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                加载中…
-              </td>
-            </tr>
-          )}
-          {!statefulsetLoading && sortedStatefulSets.length === 0 && (
-            <tr className="wl-table-row">
-              <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                暂无 StatefulSet
-              </td>
-            </tr>
-          )}
-          {sortedStatefulSets.map((raw) => {
+        <ResourceTableBody rows={sortedStatefulSets} sort={statefulsetsListSort}
+          inputs={(_row, key) => [
+            statefulsetMenuOpenKey === key, statefulsetRowBusyKey === key, statefulsetStsStatsByKey.get(key),
+            expandedStatefulSetKeys.has(key), effectiveClusterId, canResourceWrite, stsPodExpandColumnWidths,
+            beginResizeStsPodExpand, stsPodExpandTotalWidth, podMenuOpenKey, canPodExec,
+          ]}
+          placeholder={<>
+            {statefulsetLoading && statefulsetItems.length === 0 && (
+              <tr className="wl-table-row">
+                <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                  加载中…
+                </td>
+              </tr>
+            )}
+            {!statefulsetLoading && sortedStatefulSets.length === 0 && (
+              <tr className="wl-table-row">
+                <td colSpan={8} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                  暂无 StatefulSet
+                </td>
+              </tr>
+            )}
+          </>}
+        >
+          {(raw) => {
             const s = raw as StatefulSetRow;
             const menuKey = `${s.metadata.namespace ?? ""}/${s.metadata.name}`;
             const isMenuOpen = statefulsetMenuOpenKey === menuKey;
@@ -183,7 +195,6 @@ export function StatefulSetsListTable({
               whiteSpace: "nowrap",
               maxWidth: 0,
             };
-            const age = formatAgeFromMetadata(s.metadata, listAgeNow);
             const ns = s.metadata.namespace ?? "";
             const sname = s.metadata.name;
             const expanded = expandedStatefulSetKeys.has(menuKey);
@@ -267,7 +278,7 @@ export function StatefulSetsListTable({
                           className="wl-table-hover-copy__truncate"
                           onClick={(e) => {
                             e.stopPropagation();
-                            openDescribeForStatefulSet(s);
+                            actions.current.openDescribeForStatefulSet(s);
                           }}
                           style={{
                             padding: 0,
@@ -286,7 +297,7 @@ export function StatefulSetsListTable({
                         className="wl-table-hover-copy__btn"
                         onClick={(e) => {
                           e.stopPropagation();
-                          copyName(s.metadata.name);
+                          actions.current.copyName(s.metadata.name);
                         }}
                         title="复制 StatefulSet 名称"
                         aria-label={`复制 StatefulSet 名称：${s.metadata.name}`}
@@ -307,9 +318,7 @@ export function StatefulSetsListTable({
                   <td style={baseCell} title={ordinalsStr}>
                     {ordinalsStr}
                   </td>
-                  <td style={baseCell} title={age}>
-                    {age}
-                  </td>
+                  <ListAgeCell metadata={s.metadata} style={baseCell} title />
                   <td style={baseCell} onClick={(e) => e.stopPropagation()}>
                     <span
                       style={{
@@ -336,6 +345,7 @@ export function StatefulSetsListTable({
                         ref={isMenuOpen ? statefulsetMenuTriggerRef : undefined}
                         type="button"
                         className="wl-table-menu-trigger"
+                        aria-expanded={isMenuOpen}
                         disabled={rowBusy || !effectiveClusterId}
                         onClick={() =>
                           setStatefulsetMenuOpenKey((k) => (k === menuKey ? null : menuKey))
@@ -361,15 +371,11 @@ export function StatefulSetsListTable({
                         onClose={() => setStatefulsetMenuOpenKey(null)}
                         triggerRef={statefulsetMenuTriggerRef}
                         align="right"
-                        surfaceStyle={{ padding: "4px 0", minWidth: 160 }}
+                        surfaceClassName="wl-row-menu"
                       >
-                        <button
-                          type="button"
-                          className="wl-menu-item"
-                          style={{
-                            ...menuItemStyleForDropdown,
-                            display: canResourceWrite ? undefined : "none",
-                          }}
+                        <ResourceRowMenuItem
+                          icon="scale"
+                          hidden={!canResourceWrite}
                           disabled={rowBusy}
                           onClick={() => {
                             setStatefulsetMenuOpenKey(null);
@@ -386,19 +392,16 @@ export function StatefulSetsListTable({
                             });
                           }}
                         >
-                          <span style={{ marginRight: 8 }}>⇅</span> Scale
-                        </button>
-                        <button
-                          type="button"
-                          className="wl-menu-item"
-                          style={{
-                            ...menuItemStyleForDropdown,
-                            display: canResourceWrite ? undefined : "none",
-                          }}
+                          Scale
+                        </ResourceRowMenuItem>
+                        <ResourceRowMenuItem
+                          icon="restart"
+                          hidden={!canResourceWrite}
                           disabled={rowBusy || !effectiveClusterId}
                           onClick={() => {
                             setStatefulsetMenuOpenKey(null);
                             if (!effectiveClusterId) return;
+                            const { openAuditedActionConfirm, usageScopeFields } = actions.current;
                             openAuditedActionConfirm({
                               title: "确认重启 1 个 StatefulSet？",
                               description: "将按策略滚动更新 Pod。",
@@ -436,28 +439,24 @@ export function StatefulSetsListTable({
                             });
                           }}
                         >
-                          <span style={{ marginRight: 8 }}>↻</span> Restart
-                        </button>
-                        <button
-                          type="button"
-                          className="wl-menu-item"
-                          style={menuItemStyleForDropdown}
+                          Restart
+                        </ResourceRowMenuItem>
+                        <ResourceRowMenuItem
+                          icon="edit"
                           disabled={rowBusy}
-                          onClick={() => openEditStatefulSetTab(s)}
+                          onClick={() => actions.current.openEditStatefulSetTab(s)}
                         >
-                          <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
-                        </button>
-                        <button
-                          type="button"
-                          className="wl-menu-item wl-menu-item-danger"
-                          style={{
-                            ...menuItemStyleForDropdown,
-                            display: canResourceWrite ? undefined : "none",
-                          }}
+                          {canResourceWrite ? "Edit" : "View YAML"}
+                        </ResourceRowMenuItem>
+                        <ResourceRowMenuItem
+                          icon="delete"
+                          danger
+                          hidden={!canResourceWrite}
                           disabled={rowBusy || !effectiveClusterId}
                           onClick={() => {
                             setStatefulsetMenuOpenKey(null);
                             if (!effectiveClusterId) return;
+                            const { openAuditedActionConfirm, usageScopeFields } = actions.current;
                             openAuditedActionConfirm({
                               title: "确认删除 1 个 StatefulSet？",
                               description: "删除后不可恢复。",
@@ -496,15 +495,15 @@ export function StatefulSetsListTable({
                             });
                           }}
                         >
-                          <span style={{ marginRight: 8 }}>🗑</span> Delete
-                        </button>
+                          Delete
+                        </ResourceRowMenuItem>
                       </DropdownMenuPortal>
                       )}
                     </div>
                   </td>
                 </tr>
                 {expanded && (
-                  <tr className="wl-table-row">
+                  <tr data-detail="" className="wl-table-row">
                     <td
                       colSpan={8}
                       style={{
@@ -599,8 +598,7 @@ export function StatefulSetsListTable({
                                 hBr = "var(--wl-pill-danger-border)";
                                 hCol = "var(--wl-pill-danger-text)";
                               }
-                              const stsPodMenuAccent =
-                                "inset 2px 0 0 0 color-mix(in srgb, var(--wl-accent-sky) 45%, transparent)";
+                              const stsPodMenuAccent = "var(--wl-menu-row-accent)";
                               const rowShell: React.CSSProperties = {
                                 backgroundColor: abnormalRow ? "var(--wl-row-warning-tint)" : undefined,
                                 boxShadow: (() => {
@@ -648,7 +646,7 @@ export function StatefulSetsListTable({
                                         <button
                                           type="button"
                                           className="wl-table-hover-copy__name-multiline"
-                                          onClick={() => openDescribeForPod(p)}
+                                          onClick={() => actions.current.openDescribeForPod(p)}
                                           style={{
                                             padding: 0,
                                             border: "none",
@@ -675,7 +673,7 @@ export function StatefulSetsListTable({
                                       <button
                                         type="button"
                                         className="wl-table-hover-copy__btn"
-                                        onClick={() => copyName(p.metadata.name)}
+                                        onClick={() => actions.current.copyName(p.metadata.name)}
                                         title="复制 Pod 名称"
                                         aria-label={`复制 Pod 名称：${p.metadata.name}`}
                                       >
@@ -722,6 +720,7 @@ export function StatefulSetsListTable({
                                         ref={pMenuOpen ? podMenuTriggerRef : undefined}
                                         type="button"
                                         className="wl-table-menu-trigger"
+                                        aria-expanded={pMenuOpen}
                                         onClick={() =>
                                           setPodMenuOpenKey((k) =>
                                             k === pMenuKey ? null : pMenuKey,
@@ -746,148 +745,75 @@ export function StatefulSetsListTable({
                                       <DropdownMenuPortal
                                         onClose={() => {
                                           setPodMenuOpenKey(null);
-                                          setPodMenuSubmenu(null);
                                         }}
                                         triggerRef={podMenuTriggerRef}
                                         align="right"
-                                        repositionKey={podMenuSubmenu ?? ""}
-                                        surfaceStyle={{
-                                          padding: "4px 0",
-                                          display: "flex",
-                                          minWidth: 140,
-                                        }}
+                                        surfaceClassName="wl-row-menu"
                                       >
-                                        <div
-                                          style={{
-                                            padding: "4px 0",
-                                            borderRight: podMenuSubmenu ? "1px solid var(--wl-border-strong)" : undefined,
-                                          }}
+                                        <PodContainerMenu
+                                          containers={pContainers}
+                                          canPodExec={canPodExec}
+                                          onSelect={(kind, container) => actions.current.openPanelTab(kind, p, container)}
+                                        />
+                                        <ResourceRowMenuItem
+                                          icon="edit"
+                                          onClick={() => actions.current.openEditTab(p)}
                                         >
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setPodMenuSubmenu((sub) =>
-                                                sub === "shell" ? null : "shell",
-                                              )
-                                            }
-                                            className={`wl-menu-item${podMenuSubmenu === "shell" ? " is-active" : ""}`}
-                                            style={{
-                                              ...menuItemStyleForDropdown,
-                                              display: canPodExec ? "flex" : "none",
-                                              alignItems: "center",
-                                              justifyContent: "space-between",
-                                              width: "100%",
-                                            }}
-                                          >
-                                            <span>
-                                              <span style={{ marginRight: 8 }}>⌘</span> Shell
-                                            </span>
-                                            <span style={{ fontSize: 10 }}>▸</span>
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setPodMenuSubmenu((sub) =>
-                                                sub === "logs" ? null : "logs",
-                                              )
-                                            }
-                                            className={`wl-menu-item${podMenuSubmenu === "logs" ? " is-active" : ""}`}
-                                            style={{
-                                              ...menuItemStyleForDropdown,
-                                              display: "flex",
-                                              alignItems: "center",
-                                              justifyContent: "space-between",
-                                              width: "100%",
-                                            }}
-                                          >
-                                            <span>
-                                              <span style={{ marginRight: 8 }}>≡</span> Logs
-                                            </span>
-                                            <span style={{ fontSize: 10 }}>▸</span>
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => openEditTab(p)}
-                                            className="wl-menu-item"
-                                            style={menuItemStyleForDropdown}
-                                          >
-                                            <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setPodMenuOpenKey(null);
-                                              setPodMenuSubmenu(null);
-                                              if (!effectiveClusterId) return;
-                                              const ns0 = p.metadata.namespace;
-                                              const name0 = p.metadata.name;
-                                              openAuditedActionConfirm({
-                                                title: "确认删除 1 个 Pod？",
-                                                description: "删除后 Pod 将终止并从集群移除。",
-                                                items: [`${ns0}/${name0}`],
-                                                variant: "danger",
-                                                onConfirm: async (auditReason) => {
-                                                  try {
-                                                    await deletePod(
-                                                      effectiveClusterId,
-                                                      ns0,
-                                                      name0,
-                                                      auditReason,
-                                                    );
-                                                    trackOperation({ ...p.metadata, action: "删除", started: Date.now() });
-                                                    trackUsage({
-                                                      event: "delete_pod",
-                                                      resource: "pod",
-                                                      target: `${ns0}/${name0}`,
-                                                      ...usageScopeFields(),
-                                                    });
-                                                    setError(null);
-                                                  } catch (err: any) {
-                                                    setError(
-                                                      err?.response?.data?.error ??
-                                                        err?.message ??
-                                                        "删除失败",
-                                                    );
-                                                    throw err;
-                                                  }
-                                                },
-                                              });
-                                            }}
-                                            className="wl-menu-item wl-menu-item-danger"
-                                            style={{
-                                              ...menuItemStyleForDropdown,
-                                              display: canResourceWrite ? undefined : "none",
-                                            }}
-                                          >
-                                            <span style={{ marginRight: 8 }}>🗑</span> Delete
-                                          </button>
-                                          {canResourceWrite && (
-                                            <button
-                                              type="button"
-                                              className="wl-menu-item wl-menu-item-danger"
-                                              style={menuItemStyleForDropdown}
-                                              onClick={() => openForceDelete([p])}
-                                            >
-                                              <span style={{ marginRight: 8 }}>🗑</span> Force Delete
-                                            </button>
-                                          )}
-                                        </div>
-                                        {podMenuSubmenu && (podMenuSubmenu !== "shell" || canPodExec) && (
-                                          <div style={{ minWidth: 100, padding: "4px 0" }}>
-                                            {pContainers.map((c) => (
-                                              <button
-                                                key={c}
-                                                type="button"
-                                                onClick={() =>
-                                                  openPanelTab(podMenuSubmenu, p, c)
+                                          {canResourceWrite ? "Edit" : "View YAML"}
+                                        </ResourceRowMenuItem>
+                                        <ResourceRowMenuItem
+                                          icon="delete"
+                                          onClick={() => {
+                                            setPodMenuOpenKey(null);
+                                            if (!effectiveClusterId) return;
+                                            const ns0 = p.metadata.namespace;
+                                            const name0 = p.metadata.name;
+                                            const { openAuditedActionConfirm, trackOperation, usageScopeFields } = actions.current;
+                                            openAuditedActionConfirm({
+                                              title: "确认删除 1 个 Pod？",
+                                              description: "删除后 Pod 将终止并从集群移除。",
+                                              items: [`${ns0}/${name0}`],
+                                              variant: "danger",
+                                              onConfirm: async (auditReason) => {
+                                                try {
+                                                  await deletePod(
+                                                    effectiveClusterId,
+                                                    ns0,
+                                                    name0,
+                                                    auditReason,
+                                                  );
+                                                  trackOperation({ ...p.metadata, action: "删除", started: Date.now() });
+                                                  trackUsage({
+                                                    event: "delete_pod",
+                                                    resource: "pod",
+                                                    target: `${ns0}/${name0}`,
+                                                    ...usageScopeFields(),
+                                                  });
+                                                  setError(null);
+                                                } catch (err: any) {
+                                                  setError(
+                                                    err?.response?.data?.error ??
+                                                      err?.message ??
+                                                      "删除失败",
+                                                  );
+                                                  throw err;
                                                 }
-                                                className="wl-menu-item"
-                                                style={menuItemStyleForDropdown}
-                                              >
-                                                {c}
-                                              </button>
-                                            ))}
-                                          </div>
+                                              },
+                                            });
+                                          }}
+                                          danger
+                                          hidden={!canResourceWrite}
+                                        >
+                                          Delete
+                                        </ResourceRowMenuItem>
+                                        {canResourceWrite && (
+                                          <ResourceRowMenuItem
+                                            icon="forceDelete"
+                                            danger
+                                            onClick={() => actions.current.openForceDelete([p])}
+                                          >
+                                            Force Delete
+                                          </ResourceRowMenuItem>
                                         )}
                                       </DropdownMenuPortal>
                                       )}
@@ -903,8 +829,8 @@ export function StatefulSetsListTable({
                 )}
               </Fragment>
             );
-          })}
-        </tbody>
+          }}
+        </ResourceTableBody>
       </table>
     </>
   );

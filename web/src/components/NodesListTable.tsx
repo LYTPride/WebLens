@@ -1,4 +1,6 @@
 import React, { useRef } from "react";
+import { ListAgeCell } from "./ListAge";
+import { ResourceTableBody, useRowActions } from "./ResourceTableBody";
 import { ResizableTh } from "./ResizableTh";
 import {
   isNodeSortableColumnKey,
@@ -15,8 +17,8 @@ import {
   type NodeListRow,
 } from "../utils/nodeTable";
 import type { Pod } from "../api";
-import { formatAgeFromMetadata } from "../utils/k8sCreationTimestamp";
 import { CopyIcon } from "./icons/CopyIcon";
+import { ResourceRowMenuItem } from "./ResourceRowMenu";
 import { DropdownMenuPortal } from "./DropdownMenuPortal";
 
 export const NODE_COLUMN_KEYS = [
@@ -80,16 +82,6 @@ const tdStyle: React.CSSProperties = {
   fontSize: 13,
 };
 
-const menuItemStyleForDropdown: React.CSSProperties = {
-  display: "block",
-  width: "100%",
-  padding: "8px 12px",
-  border: "none",
-  cursor: "pointer",
-  fontSize: 13,
-  textAlign: "left",
-};
-
 function nodeStatusPillStyle(pill: ReturnType<typeof deriveNodeStatusSummary>["pill"]) {
   let bg = "var(--wl-pill-success-bg)";
   let border = "var(--wl-pill-success-border)";
@@ -130,7 +122,6 @@ export type NodesListTableProps = {
   beginResize: (key: (typeof NODE_COLUMN_KEYS)[number]) => (e: React.MouseEvent) => void;
   totalWidth: number;
   pods: Pod[];
-  listAgeNow: number;
   effectiveClusterId: string | null;
   menuOpenKey: string | null;
   setMenuOpenKey: (k: string | null) => void;
@@ -150,7 +141,6 @@ export function NodesListTable({
   beginResize,
   totalWidth,
   pods,
-  listAgeNow,
   effectiveClusterId,
   menuOpenKey,
   setMenuOpenKey,
@@ -162,6 +152,10 @@ export function NodesListTable({
 }: NodesListTableProps) {
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const colCount = NODE_COLUMN_KEYS.length;
+  const actions = useRowActions({
+    openDescribe, copyName, openEditTab,
+  });
+
   return (
     <table
       style={{
@@ -198,22 +192,28 @@ export function NodesListTable({
           })}
         </tr>
       </thead>
-      <tbody className="wl-table-body">
-        {nodesLoading && sortedRows.length === 0 && (
-          <tr className="wl-table-row">
-            <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-              加载中…
-            </td>
-          </tr>
-        )}
-        {!nodesLoading && sortedRows.length === 0 && (
-          <tr className="wl-table-row">
-            <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-              暂无 Node
-            </td>
-          </tr>
-        )}
-        {sortedRows.map((raw) => {
+      <ResourceTableBody rows={sortedRows} sort={listSort}
+        inputs={(row) => [
+          menuOpenKey === row.metadata?.name, rowBusyKey === row.metadata?.name, pods, effectiveClusterId,
+        ]}
+        placeholder={<>
+          {nodesLoading && sortedRows.length === 0 && (
+            <tr className="wl-table-row">
+              <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                加载中…
+              </td>
+            </tr>
+          )}
+          {!nodesLoading && sortedRows.length === 0 && (
+            <tr className="wl-table-row">
+              <td colSpan={colCount} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                暂无 Node
+              </td>
+            </tr>
+          )}
+        </>}
+      >
+        {(raw) => {
           const row = raw as NodeListRow;
           const nname = row.metadata?.name ?? "";
           const menuKey = nname;
@@ -227,7 +227,6 @@ export function NodesListTable({
             whiteSpace: "nowrap",
             maxWidth: 0,
           };
-          const age = formatAgeFromMetadata(row.metadata as { creationTimestamp?: string }, listAgeNow);
           const podCount = countPodsOnNode(pods, nname);
           return (
             <tr
@@ -240,7 +239,7 @@ export function NodesListTable({
                     <button
                       type="button"
                       className="wl-table-hover-copy__truncate"
-                      onClick={() => openDescribe(row)}
+                      onClick={() => actions.current.openDescribe(row)}
                       style={{
                         padding: 0,
                         margin: 0,
@@ -256,7 +255,7 @@ export function NodesListTable({
                   <button
                     type="button"
                     className="wl-table-hover-copy__btn"
-                    onClick={() => copyName(nname)}
+                    onClick={() => actions.current.copyName(nname)}
                     title="复制 Node 名称"
                     aria-label={`复制 Node 名称：${nname}`}
                   >
@@ -282,13 +281,14 @@ export function NodesListTable({
               <td style={baseCell} title={formatNodeCpuMemoryCapacity(row)}>
                 {formatNodeCpuMemoryCapacity(row)}
               </td>
-              <td style={baseCell}>{age}</td>
+              <ListAgeCell metadata={row.metadata} style={baseCell} />
               <td style={{ ...tdStyle, overflow: "visible" }} onClick={(e) => e.stopPropagation()}>
                 <div style={{ position: "relative" }}>
                   <button
                     ref={isMenuOpen ? menuTriggerRef : undefined}
                     type="button"
                     className="wl-table-menu-trigger"
+                    aria-expanded={isMenuOpen}
                     disabled={rowBusy || !effectiveClusterId}
                     onClick={() => setMenuOpenKey(isMenuOpen ? null : menuKey)}
                     style={{
@@ -312,28 +312,26 @@ export function NodesListTable({
                     onClose={() => setMenuOpenKey(null)}
                     triggerRef={menuTriggerRef}
                     align="right"
-                    surfaceStyle={{ padding: "4px 0", minWidth: 160 }}
+                    surfaceClassName="wl-row-menu"
                   >
-                    <button
-                      type="button"
-                      className="wl-menu-item"
-                      style={menuItemStyleForDropdown}
+                    <ResourceRowMenuItem
+                      icon="edit"
                       disabled={rowBusy}
                       onClick={() => {
                         setMenuOpenKey(null);
-                        openEditTab(row);
+                        actions.current.openEditTab(row);
                       }}
                     >
-                      <span style={{ marginRight: 8 }}>✎</span> Edit
-                    </button>
+                      Edit
+                    </ResourceRowMenuItem>
                   </DropdownMenuPortal>
                   )}
                 </div>
               </td>
             </tr>
           );
-        })}
-      </tbody>
+        }}
+      </ResourceTableBody>
     </table>
   );
 }

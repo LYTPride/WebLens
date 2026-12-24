@@ -4,6 +4,8 @@
  */
 
 :root {
+  --wl-panel-header: linear-gradient(115deg, var(--wl-panel-start), var(--wl-bg-elevated) 65%);
+  --wl-menu-row-accent: inset 2px 0 0 0 rgba(56, 189, 248, .45);
   /* —— 语义 / 操作色（深浅共用，含义不变）—— */
   --wl-action-primary: #0d9488;
   --wl-action-primary-locked: #334155;
@@ -19,31 +21,39 @@
 
 /* ========== Dark（当前工作台） ========== */
 [data-theme="dark"] {
+  --wl-ink: #64d9ee;
+  --wl-panel-start: #1a2e42;
+  --wl-tint: rgba(100, 217, 238, .1);
+  --wl-menu-trigger-bg: #192f41;
+  --wl-menu-trigger-hover: #203e50;
+  --wl-menu-trigger-text: #9de0ef;
+  --wl-menu-trigger-border: #437286;
+  --wl-shadow-surface: 0 1px 2px #0003, 0 10px 28px #0003;
   --wl-bg-page: #020617;
-  --wl-bg-workspace: #111827;
+  --wl-bg-workspace: #0a111e;
   --wl-bg-header-tray: #020617;
   /* 顶栏右侧「平台配置」功能块填充（与托盘区分，弱按钮感） */
   --wl-header-platform-fill: #1e293b;
-  --wl-bg-sidebar: #0f172a;
+  --wl-bg-sidebar: #101b2c;
   --wl-border-sidebar: #1e293b;
   --wl-sidebar-handle-bg: #1e293b;
 
-  --wl-bg-elevated: #0f172a;
-  --wl-bg-control: #1e293b;
-  --wl-bg-table: #020617;
-  --wl-bg-table-header: #0f172a;
-  --wl-bg-table-header-hover: #1e293b;
+  --wl-bg-elevated: #142135;
+  --wl-bg-control: #1b2b41;
+  --wl-bg-table: #121e30;
+  --wl-bg-table-header: #1b2b40;
+  --wl-bg-table-header-hover: #2a4c67;
   --wl-border-table-header: #1f2937;
-  --wl-border-table-row: #111827;
+  --wl-border-table-row: #223249;
   --wl-text-table-header: #9ca3af;
 
-  --wl-bg-row-hover: #0f172a;
+  --wl-bg-row-hover: #1b344a;
   --wl-bg-expanded: #0f172a;
 
   --wl-text-primary: #e5e7eb;
   --wl-text-heading: #e2e8f0;
   --wl-text-secondary: #94a3b8;
-  --wl-text-muted: #64748b;
+  --wl-text-muted: #8da1bb;
   --wl-text-label: #9ca3af;
 
   --wl-border-subtle: #1f2937;
@@ -53,7 +63,7 @@
   --wl-bg-button-disabled: #0b1220;
   --wl-bg-modal: #0f172a;
   --wl-shadow-modal: 0 8px 32px rgba(0, 0, 0, 0.45);
-  --wl-shadow-dropdown: 0 4px 12px rgba(0, 0, 0, 0.4);
+  --wl-shadow-dropdown: 0 2px 6px #0003, 0 14px 36px #0006;
   --wl-overlay-scrim: rgba(0, 0, 0, 0.5);
 
   --wl-bg-toast: rgba(15, 23, 42, 0.95);
@@ -81,14 +91,12 @@
 
   --wl-scrollbar-thumb: #4b5563;
   --wl-scrollbar-thumb-hover: #6b7280;
-  --wl-scrollbar-track: #020617;
 
   --wl-describe-section-bg: #0f172a;
   --wl-describe-table-bg: #020617;
 
   --wl-sort-pulse-line: rgba(56, 189, 248, 0.55);
   --wl-sort-pulse-bg: rgba(56, 189, 248, 0.09);
-  --wl-sort-pulse-row-hover: #0f172a;
 
   --wl-file-intro-line: rgba(56, 189, 248, 0.28);
   --wl-file-intro-bg: rgba(56, 189, 248, 0.06);
@@ -110,7 +118,7 @@
   --wl-terminal-selection-bg: rgba(56, 189, 248, 0.32);
 
   --wl-input-caret: #f8fafc;
-  --wl-input-placeholder: #64748b;
+  --wl-input-placeholder: var(--wl-text-muted);
   --wl-selection-bg: rgba(56, 189, 248, 0.35);
   --wl-selection-text: #f8fafc;
   --wl-status-success-text: #4ade80;
@@ -168,8 +176,7 @@
 
   /* 列表顶栏风险/警示文案 */
   --wl-list-alert-text: #fca5a5;
-  --wl-list-alert-bg: transparent;
-  --wl-list-alert-glow: 0 0 10px rgba(248, 113, 113, 0.22);
+  --wl-list-alert-bg: #fb718514;
   --wl-list-warn-accent-text: #fbbf24;
 
   /* 受限态 / 无权限卡片（与 modal 区分时可略深） */
@@ -208,30 +215,38 @@
 
 /* ========== Light（浅蓝灰工作台，非简单反相） ========== */
 [data-theme="light"] {
+  --wl-ink: #03678a;
+  --wl-panel-start: #edf4f7;
+  --wl-tint: rgba(3, 103, 138, .1);
+  --wl-menu-trigger-bg: #e8f1f4;
+  --wl-menu-trigger-hover: #d4e5eb;
+  --wl-menu-trigger-text: #08435f;
+  --wl-menu-trigger-border: #8bb2c5;
+  --wl-shadow-surface: 0 2px 4px #1b416607, 0 10px 26px #1b41660a;
   --wl-bg-page: #d8e4f0;
-  --wl-bg-workspace: #eef2f7;
+  --wl-bg-workspace: #eff4f9;
   --wl-bg-header-tray: #f8fafc;
   --wl-header-platform-fill: #e8eef5;
-  --wl-bg-sidebar: #ffffff;
+  --wl-bg-sidebar: #fbfdff;
   --wl-border-sidebar: #c5d3e3;
   --wl-sidebar-handle-bg: #e8f0fa;
 
-  --wl-bg-elevated: #f8fafc;
-  --wl-bg-control: #e2e8f0;
+  --wl-bg-elevated: #ffffff;
+  --wl-bg-control: #edf3f9;
   --wl-bg-table: #ffffff;
-  --wl-bg-table-header: #e8f0fa;
+  --wl-bg-table-header: #f4f8fc;
   --wl-bg-table-header-hover: #dce8f5;
   --wl-border-table-header: #c5d3e3;
-  --wl-border-table-row: #e2e8f0;
+  --wl-border-table-row: #e7edf4;
   --wl-text-table-header: #475569;
 
-  --wl-bg-row-hover: #f1f5f9;
+  --wl-bg-row-hover: #edf7fc;
   --wl-bg-expanded: #f0f6fc;
 
   --wl-text-primary: #0f172a;
   --wl-text-heading: #0f172a;
   --wl-text-secondary: #475569;
-  --wl-text-muted: #64748b;
+  --wl-text-muted: #5e718a;
   --wl-text-label: #64748b;
 
   --wl-border-subtle: #e2e8f0;
@@ -241,7 +256,7 @@
   --wl-bg-button-disabled: #e8eef5;
   --wl-bg-modal: #ffffff;
   --wl-shadow-modal: 0 12px 40px rgba(15, 23, 42, 0.12);
-  --wl-shadow-dropdown: 0 8px 24px rgba(15, 23, 42, 0.1);
+  --wl-shadow-dropdown: 0 2px 6px #142e480a, 0 14px 36px #142e481c;
   --wl-overlay-scrim: rgba(15, 23, 42, 0.35);
 
   --wl-bg-toast: rgba(255, 255, 255, 0.97);
@@ -269,14 +284,12 @@
 
   --wl-scrollbar-thumb: #94a3b8;
   --wl-scrollbar-thumb-hover: #64748b;
-  --wl-scrollbar-track: #e2e8f0;
 
   --wl-describe-section-bg: #f8fafc;
   --wl-describe-table-bg: #ffffff;
 
   --wl-sort-pulse-line: rgba(14, 165, 233, 0.55);
   --wl-sort-pulse-bg: rgba(14, 165, 233, 0.12);
-  --wl-sort-pulse-row-hover: #f1f5f9;
 
   --wl-file-intro-line: rgba(14, 165, 233, 0.4);
   --wl-file-intro-bg: rgba(14, 165, 233, 0.08);
@@ -298,7 +311,7 @@
   --wl-terminal-selection-bg: rgba(14, 165, 233, 0.24);
 
   --wl-input-caret: #0f172a;
-  --wl-input-placeholder: #64748b;
+  --wl-input-placeholder: var(--wl-text-muted);
   --wl-selection-bg: rgba(14, 165, 233, 0.24);
   --wl-selection-text: #0f172a;
   --wl-status-success-text: #166534;
@@ -354,8 +367,7 @@
   --wl-pill-surface-border: rgba(100, 116, 139, 0.35);
 
   --wl-list-alert-text: #991b1b;
-  --wl-list-alert-bg: rgba(254, 226, 226, 0.75);
-  --wl-list-alert-glow: none;
+  --wl-list-alert-bg: #fff1ee;
   --wl-list-warn-accent-text: #b45309;
 
   --wl-access-denied-card-bg: var(--wl-bg-modal);

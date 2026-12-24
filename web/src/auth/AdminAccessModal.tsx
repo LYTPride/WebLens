@@ -24,6 +24,8 @@ import {
 import { AuditLogDialog } from "../components/AuditLogDialog";
 import { ClearableSearchInput } from "../components/ClearableSearchInput";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { WlSelect } from "../components/WlSelect";
+import { Z_INDEX } from "../constants/zLayers";
 import { CopyIcon } from "../components/icons/CopyIcon";
 import { kubeconfigDisplayFileName } from "../components/SearchableDropdownPrimitives";
 import { useAuth } from "./AuthContext";
@@ -70,7 +72,6 @@ const inputStyle: React.CSSProperties = {
   background: "var(--wl-bg-input)",
   color: "var(--wl-text-heading)",
   fontSize: 13,
-  outline: "none",
 };
 
 const emptyGrants = (): UserGrants => ({ groupGrants: [], scopeGrants: [] });
@@ -121,27 +122,7 @@ async function copyTextToClipboard(value: string): Promise<boolean> {
   }
 }
 
-const RoleSelect: React.FC<{
-  value: GrantRole;
-  disabled?: boolean;
-  onChange: (role: GrantRole) => void;
-}> = ({ value, disabled, onChange }) => (
-  <select
-    value={value}
-    disabled={disabled}
-    onChange={(event) => onChange(event.target.value as GrantRole)}
-    style={{
-      ...inputStyle,
-      width: 132,
-      padding: "5px 7px",
-      cursor: disabled ? "not-allowed" : "pointer",
-    }}
-  >
-    <option value="none">未授权</option>
-    <option value="viewer">只读观察者</option>
-    <option value="operator">读写运维</option>
-  </select>
-);
+const roleOptions = [["none", "未授权"], ["viewer", "只读观察者"], ["operator", "读写运维"]] as const;
 
 const Switch: React.FC<{
   checked: boolean;
@@ -206,7 +187,9 @@ export const AdminAccessModal: React.FC<{
   const [initialGrants, setInitialGrants] = useState<UserGrants>(emptyGrants);
   const [groupGrantSearch, setGroupGrantSearch] = useState("");
   const [directScopeSearch, setDirectScopeSearch] = useState("");
-  const [grantsLoading, setGrantsLoading] = useState(false);
+  const [grantsFor, setGrantsFor] = useState<number | null>(null);
+  const [grantError, setGrantError] = useState<string | null>(null);
+  const [auditRefresh, setAuditRefresh] = useState(0);
 
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
   const [groupName, setGroupName] = useState("");
@@ -324,50 +307,43 @@ export const AdminAccessModal: React.FC<{
     setGroupScopeIDs(new Set(selectedGroup.scopeIds));
   }, [selectedGroup]);
 
-  const loadUserGrants = useCallback(async () => {
-    if (!selectedUserId) {
-      setGrants(emptyGrants());
-      setInitialGrants(emptyGrants());
-      return;
-    }
-    setGrantsLoading(true);
-    try {
-      const next = await fetchAdminUserGrants(selectedUserId);
+  useEffect(() => {
+    if (!open || tab !== "grants" || !selectedUserId) return;
+    let current = true;
+    setGrantsFor(null);
+    setGrantError(null);
+    setMessage(null);
+    fetchAdminUserGrants(selectedUserId).then(next => {
+      if (!current) return;
       setGrants(next);
       setInitialGrants(next);
-    } catch (error: any) {
-      showMessage(error?.response?.data?.error ?? error?.message ?? "加载授权失败", true);
-    } finally {
-      setGrantsLoading(false);
-    }
-  }, [selectedUserId, showMessage]);
-
-  useEffect(() => {
-    if (!open || tab !== "grants") return;
-    void loadUserGrants();
-  }, [loadUserGrants, open, tab]);
-
-  const loadAudit = useCallback(async () => {
-    setAuditLoading(true);
-    try {
-      const items = await fetchAdminAuditLogs({
-        userId: auditUserId || undefined,
-        action: auditAction || undefined,
-        result: auditResult,
-        limit: 200,
-      });
-      setAuditItems(items);
-    } catch (error: any) {
-      showMessage(error?.response?.data?.error ?? error?.message ?? "加载审计记录失败", true);
-    } finally {
-      setAuditLoading(false);
-    }
-  }, [auditAction, auditResult, auditUserId, showMessage]);
+      setGrantsFor(selectedUserId);
+    }).catch(error => {
+      if (current) setGrantError(error?.response?.data?.error ?? error?.message ?? "加载授权失败");
+    });
+    return () => { current = false; };
+  }, [open, selectedUserId, tab]);
 
   useEffect(() => {
     if (!open || tab !== "audit") return;
-    void loadAudit();
-  }, [loadAudit, open, tab]);
+    let current = true;
+    setAuditLoading(true);
+    setAuditItems([]);
+    setMessage(null);
+    fetchAdminAuditLogs({
+      userId: auditUserId || undefined,
+      action: auditAction || undefined,
+      result: auditResult,
+      limit: 200,
+    }).then(items => {
+      if (current) setAuditItems(items);
+    }).catch(error => {
+      if (current) showMessage(error?.response?.data?.error ?? error?.message ?? "加载审计记录失败", true);
+    }).finally(() => {
+      if (current) setAuditLoading(false);
+    });
+    return () => { current = false; };
+  }, [auditAction, auditRefresh, auditResult, auditUserId, open, showMessage, tab]);
 
   const groupRole = useCallback(
     (groupId: number): GrantRole => grants.groupGrants.find((item) => item.groupId === groupId)?.role ?? "none",
@@ -493,6 +469,7 @@ export const AdminAccessModal: React.FC<{
   };
 
   const createUser = () => {
+    if (busy) return;
     const username = newUsername.trim();
     if (!username) return;
     if (newUserRole === "admin") {
@@ -509,7 +486,7 @@ export const AdminAccessModal: React.FC<{
   };
 
   const saveGrants = async () => {
-    if (!selectedUserId || !selectedUser) return;
+    if (!selectedUserId || !selectedUser || grantsFor !== selectedUserId) return;
     if (grantDiffItems.length === 0) {
       showMessage("授权没有变化");
       return;
@@ -589,7 +566,7 @@ export const AdminAccessModal: React.FC<{
         style={{
           position: "fixed",
           inset: 0,
-          zIndex: 160,
+          zIndex: Z_INDEX.dropdownBackdrop - 1,
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
@@ -603,46 +580,31 @@ export const AdminAccessModal: React.FC<{
           role="dialog"
           aria-modal
           aria-labelledby="wl-access-title"
-          style={{
-            width: "min(1120px, 96vw)",
-            height: "min(760px, 92vh)",
-            display: "flex",
-            flexDirection: "column",
-            padding: 20,
-            borderRadius: 8,
-            border: "1px solid var(--wl-border-sidebar)",
-            backgroundColor: "var(--wl-bg-elevated)",
-            boxShadow: "var(--wl-shadow-modal)",
-            boxSizing: "border-box",
-          }}
+          className="wl-settings wl-access"
           onClick={(event) => event.stopPropagation()}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 12 }}>
+          <div className="wl-settings-heading">
             <div>
               <h3 id="wl-access-title" style={{ margin: 0, color: "var(--wl-text-heading)", fontSize: 16 }}>
                 权限配置
               </h3>
               <div style={{ marginTop: 3, color: "var(--wl-text-muted)", fontSize: 12 }}>
-                平台身份与作用域角色分离；最终权限同时受 Kubernetes RBAC 限制。
+                平台身份和作用域角色分别设置，实际操作还需通过 Kubernetes RBAC 校验。
               </div>
             </div>
-            <button type="button" onClick={onClose} disabled={busy} style={{ ...buttonStyle, marginLeft: "auto" }}>
+            <button type="button" onClick={onClose} disabled={busy}>
               关闭
             </button>
           </div>
 
-          <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
+          <div className="wl-access-tabs">
             {tabItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => switchTab(item.id)}
-                style={{
-                  ...buttonStyle,
-                  background: tab === item.id ? "var(--wl-bg-control)" : "var(--wl-bg-elevated)",
-                  color: tab === item.id ? "var(--wl-text-heading)" : "var(--wl-text-secondary)",
-                  fontWeight: tab === item.id ? 700 : 500,
-                }}
+                aria-pressed={tab === item.id}
+                disabled={busy}
               >
                 {item.label}
               </button>
@@ -695,32 +657,30 @@ export const AdminAccessModal: React.FC<{
             </div>
           )}
 
-          <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+          <div className="wl-access-body">
             {loading ? (
               <div style={{ color: "var(--wl-text-muted)", fontSize: 13 }}>加载权限配置中…</div>
             ) : tab === "users" ? (
-              <div style={{ height: "100%", display: "flex", flexDirection: "column", minHeight: 0 }}>
-                <div style={{ display: "flex", gap: 8, marginBottom: 12, alignItems: "center" }}>
+              <div className="wl-access-table-view">
+                <div className="wl-settings-tools">
                   <input
                     value={newUsername}
                     onChange={(event) => setNewUsername(event.target.value)}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter") createUser();
+                      if (event.key === "Enter" && !event.nativeEvent.isComposing) createUser();
                     }}
                     placeholder="用户名"
                     style={{ ...inputStyle, width: 210 }}
                   />
-                  <select
+                  <WlSelect<"admin" | "user">
+                    label="平台身份"
+                    width={140}
                     value={newUserRole}
-                    onChange={(event) => setNewUserRole(event.target.value as "admin" | "user")}
+                    onChange={setNewUserRole}
                     disabled={busy}
-                    aria-label="平台身份"
-                    style={{ ...inputStyle, width: 140 }}
-                  >
-                    <option value="user">普通用户</option>
-                    <option value="admin">平台管理员</option>
-                  </select>
-                  <button type="button" disabled={busy || !newUsername.trim()} onClick={createUser} style={buttonStyle}>
+                    options={[["user", "普通用户"], ["admin", "平台管理员"]]}
+                  />
+                  <button type="button" disabled={busy || !newUsername.trim()} className="wl-settings-primary" onClick={createUser}>
                     创建用户
                   </button>
                   <span style={{ color: "var(--wl-text-muted)", fontSize: 12, alignSelf: "center" }}>
@@ -730,13 +690,13 @@ export const AdminAccessModal: React.FC<{
                     value={userManagementSearch}
                     onChange={setUserManagementSearch}
                     placeholder="搜索用户名"
-                    style={{ width: 260, marginLeft: "auto" }}
+                    style={{ flex: "1 1 170px", maxWidth: 260, marginLeft: "auto" }}
                     inputStyle={inputStyle}
                   />
                 </div>
-                <div style={{ overflow: "auto", border: "1px solid var(--wl-border-sidebar)", borderRadius: 8 }}>
+                <div className="wl-settings-table">
                   <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760 }}>
-                    <thead style={{ background: "var(--wl-bg-table)" }}>
+                    <thead>
                       <tr>
                         <th style={thStyle}>用户名</th>
                         <th style={thStyle}>平台身份</th>
@@ -844,8 +804,8 @@ export const AdminAccessModal: React.FC<{
                 </div>
               </div>
             ) : tab === "grants" ? (
-              <div style={{ display: "grid", gridTemplateColumns: "230px minmax(0, 1fr)", gap: 12, height: "100%", minHeight: 0 }}>
-                <div style={{ border: "1px solid var(--wl-border-sidebar)", borderRadius: 8, overflow: "hidden", display: "flex", flexDirection: "column" }}>
+              <div className="wl-access-split">
+                <div className="wl-access-pane">
                   <div style={{ padding: 10, borderBottom: "1px solid var(--wl-border-table-row)" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
                       <strong style={{ color: "var(--wl-text-heading)", fontSize: 13 }}>授权用户</strong>
@@ -858,13 +818,13 @@ export const AdminAccessModal: React.FC<{
                       <button
                         key={user.id}
                         type="button"
+                        aria-current={selectedUserId === user.id}
                         onClick={() => setSelectedUserId(user.id)}
                         style={{
                           width: "100%",
                           padding: "9px 10px",
                           border: "none",
                           borderBottom: "1px solid var(--wl-border-table-row)",
-                          background: selectedUserId === user.id ? "var(--wl-bg-control)" : "transparent",
                           color: "var(--wl-text-primary)",
                           textAlign: "left",
                           cursor: "pointer",
@@ -882,7 +842,7 @@ export const AdminAccessModal: React.FC<{
                   </div>
                 </div>
 
-                <div style={{ border: "1px solid var(--wl-border-sidebar)", borderRadius: 8, overflow: "hidden", display: "flex", flexDirection: "column", minWidth: 0 }}>
+                <div className="wl-access-pane">
                   {!selectedUser ? (
                     <div style={{ padding: 14, color: "var(--wl-text-muted)", fontSize: 13 }}>请选择普通用户</div>
                   ) : (
@@ -897,11 +857,11 @@ export const AdminAccessModal: React.FC<{
                           </div>
                           <button
                             type="button"
-                            disabled={busy || grantsLoading || grantDiffItems.length === 0}
-                            onClick={() => void saveGrants()}
-                            style={{ ...buttonStyle, marginLeft: "auto" }}
+                            disabled={busy || grantsFor !== selectedUserId || grantDiffItems.length === 0}
+                            className="wl-settings-primary" onClick={() => void saveGrants()}
+                            style={{ marginLeft: "auto" }}
                           >
-                            保存授权{grantDiffItems.length > 0 ? `（${grantDiffItems.length}）` : ""}
+                            保存授权{grantsFor === selectedUserId && grantDiffItems.length > 0 ? `（${grantDiffItems.length}）` : ""}
                           </button>
                         </div>
                         <div style={{ display: "flex", gap: 8, marginTop: 9, fontSize: 11 }}>
@@ -913,8 +873,10 @@ export const AdminAccessModal: React.FC<{
                           </span>
                         </div>
                       </div>
-                      <div style={{ flex: 1, minHeight: 0, overflow: "hidden", padding: 12, display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12 }}>
-                        {grantsLoading ? (
+                      <div className="wl-grant-sections">
+                        {grantError ? (
+                          <div role="alert" className="wl-settings-error">{grantError}</div>
+                        ) : grantsFor !== selectedUserId ? (
                           <div style={{ gridColumn: "1 / -1", color: "var(--wl-text-muted)", fontSize: 13 }}>加载授权中…</div>
                         ) : (
                           <>
@@ -927,16 +889,16 @@ export const AdminAccessModal: React.FC<{
                                 <div style={{ marginTop: 3, color: "var(--wl-text-muted)", fontSize: 11 }}>按分组批量授予，适合团队或环境的常规权限。</div>
                                 <ClearableSearchInput value={groupGrantSearch} onChange={setGroupGrantSearch} placeholder="搜索作用域组" style={{ width: "100%", marginTop: 8 }} inputStyle={inputStyle} />
                               </div>
-                              <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 8, display: "grid", alignContent: "start", gap: 6 }}>
+                              <div className="wl-grant-list">
                                 {filteredGrantGroups.length === 0 ? (
                                   <div style={{ padding: 6, color: "var(--wl-text-muted)", fontSize: 12 }}>暂无匹配的作用域分组</div>
                                 ) : filteredGrantGroups.map((group) => (
-                                  <div key={group.id} style={{ display: "flex", gap: 8, alignItems: "center", padding: "8px 9px", border: "1px solid var(--wl-border-subtle)", borderRadius: 6, background: "var(--wl-bg-elevated)" }}>
-                                    <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div key={group.id} className="wl-grant-row">
+                                    <div className="wl-grant-group">
                                       <div style={{ color: "var(--wl-text-primary)", fontSize: 13, fontWeight: 700 }}>{group.name}</div>
                                       <div style={{ color: "var(--wl-text-muted)", fontSize: 11 }}>{group.scopeCount} 个作用域 · {group.description || "无说明"}</div>
                                     </div>
-                                    <RoleSelect value={groupRole(group.id)} disabled={busy} onChange={(role) => setGroupRole(group.id, role)} />
+                                    <WlSelect<GrantRole> label={`${group.name} 组角色`} width={132} options={roleOptions} value={groupRole(group.id)} disabled={busy} onChange={(role) => setGroupRole(group.id, role)} />
                                   </div>
                                 ))}
                               </div>
@@ -951,18 +913,20 @@ export const AdminAccessModal: React.FC<{
                                 <div style={{ marginTop: 3, color: "var(--wl-text-muted)", fontSize: 11 }}>只用于个别例外；与组授权同时存在时取较高角色。</div>
                                 <ClearableSearchInput value={directScopeSearch} onChange={setDirectScopeSearch} placeholder="搜索集群、命名空间或别名" style={{ width: "100%", marginTop: 8 }} inputStyle={inputStyle} />
                               </div>
-                              <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 8, display: "grid", alignContent: "start", gap: 6 }}>
+                              <div className="wl-grant-list">
                                 {filteredCombos.length === 0 ? (
                                   <div style={{ padding: 6, color: "var(--wl-text-muted)", fontSize: 12 }}>暂无匹配的作用域</div>
                                 ) : filteredCombos.map((combo) => {
                                   const owner = groupByScopeID.get(combo.id);
+                                  const cluster = clusterById.get(combo.clusterId);
                                   return (
-                                    <div key={combo.id} style={{ display: "flex", gap: 8, alignItems: "center", padding: "8px 9px", border: "1px solid var(--wl-border-subtle)", borderRadius: 6, background: "var(--wl-bg-elevated)" }}>
-                                      <div style={{ minWidth: 0, flex: 1 }}>
-                                        <div style={{ color: "var(--wl-text-primary)", fontSize: 13 }}>{comboLabel(combo)}</div>
-                                        <div style={{ color: "var(--wl-text-muted)", fontSize: 11 }}>{owner ? `所属分组：${owner.name}` : "未分组作用域"}</div>
+                                    <div key={combo.id} className="wl-grant-row">
+                                      <strong>{combo.alias ? `${combo.alias} · ` : ""}{combo.namespace}</strong>
+                                      <WlSelect<GrantRole> label={`${comboLabel(combo)} 作用域角色`} width={132} options={roleOptions} value={scopeRole(combo.id)} disabled={busy} onChange={(role) => setScopeRole(combo.id, role)} />
+                                      <div className="wl-grant-cluster">
+                                        {cluster ? `${kubeconfigDisplayFileName(cluster.filePath)} · ${cluster.name}` : combo.clusterId}
+                                        <div>{owner ? `所属分组：${owner.name}` : "未分组作用域"}</div>
                                       </div>
-                                      <RoleSelect value={scopeRole(combo.id)} disabled={busy} onChange={(role) => setScopeRole(combo.id, role)} />
                                     </div>
                                   );
                                 })}
@@ -976,8 +940,8 @@ export const AdminAccessModal: React.FC<{
                 </div>
               </div>
             ) : tab === "groups" ? (
-              <div style={{ display: "grid", gridTemplateColumns: "250px minmax(0, 1fr)", gap: 12, height: "100%", minHeight: 0 }}>
-                <div style={{ border: "1px solid var(--wl-border-sidebar)", borderRadius: 8, overflow: "hidden", display: "flex", flexDirection: "column" }}>
+              <div className="wl-access-split">
+                <div className="wl-access-pane">
                   <div style={{ padding: 10, borderBottom: "1px solid var(--wl-border-table-row)", background: "var(--wl-bg-table)" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <strong style={{ color: "var(--wl-text-heading)", fontSize: 13 }}>作用域分组</strong>
@@ -1002,6 +966,7 @@ export const AdminAccessModal: React.FC<{
                     {filteredGroups.map((group) => (
                       <button
                         key={group.id}
+                        aria-current={!creatingGroup && selectedGroupId === group.id}
                         type="button"
                         onClick={() => {
                           setCreatingGroup(false);
@@ -1013,7 +978,6 @@ export const AdminAccessModal: React.FC<{
                           padding: "10px",
                           border: "none",
                           borderBottom: "1px solid var(--wl-border-table-row)",
-                          background: !creatingGroup && selectedGroupId === group.id ? "var(--wl-bg-control)" : "transparent",
                           color: "var(--wl-text-primary)",
                           textAlign: "left",
                           cursor: "pointer",
@@ -1032,7 +996,7 @@ export const AdminAccessModal: React.FC<{
                   </div>
                 </div>
 
-                <div style={{ border: "1px solid var(--wl-border-sidebar)", borderRadius: 8, overflow: "hidden", display: "flex", flexDirection: "column", minWidth: 0 }}>
+                <div className="wl-access-pane">
                   {creatingGroup ? (
                     <div style={{ padding: 18, maxWidth: 620 }}>
                       <div style={{ color: "var(--wl-text-heading)", fontSize: 15, fontWeight: 700 }}>新建作用域分组</div>
@@ -1046,7 +1010,7 @@ export const AdminAccessModal: React.FC<{
                         <input value={newGroupDescription} onChange={(event) => setNewGroupDescription(event.target.value)} placeholder="描述团队、项目或环境（可选）" style={{ ...inputStyle, marginTop: 6 }} />
                       </label>
                       <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
-                        <button type="button" disabled={busy || !newGroupName.trim()} onClick={() => void createGroup()} style={buttonStyle}>创建分组</button>
+                        <button type="button" disabled={busy || !newGroupName.trim()} className="wl-settings-primary" onClick={() => void createGroup()}>创建分组</button>
                         <button type="button" disabled={busy} onClick={() => setCreatingGroup(false)} style={buttonStyle}>取消</button>
                       </div>
                     </div>
@@ -1061,7 +1025,7 @@ export const AdminAccessModal: React.FC<{
                             <div style={{ marginTop: 3, color: "var(--wl-text-muted)", fontSize: 11 }}>管理分组信息和所包含的集群作用域。</div>
                           </div>
                           <div style={{ display: "flex", gap: 8, marginLeft: "auto" }}>
-                            <button type="button" disabled={busy || !groupName.trim()} onClick={() => void saveGroup()} style={buttonStyle}>保存变更</button>
+                            <button type="button" disabled={busy || !groupName.trim()} className="wl-settings-primary" onClick={() => void saveGroup()}>保存变更</button>
                             <button
                               type="button"
                               disabled={busy || selectedGroup.scopeCount > 0}
@@ -1085,7 +1049,7 @@ export const AdminAccessModal: React.FC<{
                             </button>
                           </div>
                         </div>
-                        <div style={{ display: "grid", gridTemplateColumns: "minmax(180px, 1fr) minmax(240px, 2fr)", gap: 10, marginTop: 12 }}>
+                        <div className="wl-group-fields">
                           <label style={{ color: "var(--wl-text-label)", fontSize: 11, fontWeight: 700 }}>
                             分组名称
                             <input value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="分组名称" style={{ ...inputStyle, marginTop: 5 }} />
@@ -1104,7 +1068,7 @@ export const AdminAccessModal: React.FC<{
                         </div>
                         <ClearableSearchInput value={groupScopeSearch} onChange={setGroupScopeSearch} placeholder="搜索未分组或当前分组作用域" style={{ width: "100%", marginTop: 8 }} inputStyle={inputStyle} />
                       </div>
-                      <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 10, display: "grid", alignContent: "start", gap: 6 }}>
+                      <div className="wl-grant-list">
                         {groupScopeCandidates.length === 0 ? (
                           <div style={{ padding: 4, color: "var(--wl-text-muted)", fontSize: 12 }}>没有匹配的可用作用域</div>
                         ) : groupScopeCandidates.map((combo) => (
@@ -1133,40 +1097,58 @@ export const AdminAccessModal: React.FC<{
                 </div>
               </div>
             ) : (
-              <div style={{ height: "100%", display: "flex", flexDirection: "column", minHeight: 0 }}>
-                <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
-                  <select value={auditUserId} onChange={(event) => setAuditUserId(event.target.value ? Number(event.target.value) : "")} style={{ ...inputStyle, width: 180 }}>
-                    <option value="">全部用户</option>
-                    {users.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
-                  </select>
-                  <select value={auditAction} onChange={(event) => setAuditAction(event.target.value)} style={{ ...inputStyle, width: 180 }}>
-                    <option value="">全部操作</option>
-                    <option value="access.manage">权限管理</option>
-                    <option value="account.password.change">本人修改密码</option>
-                    <option value="root.password.recovery">root 本机恢复</option>
-                    <option value="scope.config">作用域配置</option>
-                    <option value="platform.config">平台配置</option>
-                    <option value="resource.write">资源写入</option>
-                    <option value="resource.delete">资源删除</option>
-                    <option value="resource.restart">资源重启</option>
-                    <option value="resource.scale">资源扩缩容</option>
-                    <option value="pod.exec">Shell</option>
-                    <option value="file.write">文件写入</option>
-                    <option value="access.denied">权限拒绝</option>
-                  </select>
-                  <select value={auditResult} onChange={(event) => setAuditResult(event.target.value as AuditEntry["result"] | "")} style={{ ...inputStyle, width: 150 }}>
-                    <option value="">全部结果</option>
-                    <option value="success">成功</option>
-                    <option value="failure">失败</option>
-                    <option value="denied">拒绝</option>
-                  </select>
-                  <button type="button" disabled={auditLoading} onClick={() => void loadAudit()} style={buttonStyle}>
+              <div className="wl-access-table-view">
+                <div className="wl-settings-tools">
+                  <WlSelect<typeof auditUserId>
+                    label="审计用户"
+                    width={180}
+                    value={auditUserId}
+                    onChange={setAuditUserId}
+                    options={[
+                      ["", "全部用户"],
+                      ...users.map((user) => [user.id, user.username] as const),
+                    ]}
+                  />
+                  <WlSelect<typeof auditAction>
+                    label="审计操作"
+                    width={180}
+                    value={auditAction}
+                    onChange={setAuditAction}
+                    options={[
+                      ["", "全部操作"],
+                      ["access.manage", "权限管理"],
+                      ["account.password.change", "本人修改密码"],
+                      ["root.password.recovery", "root 本机恢复"],
+                      ["scope.config", "作用域配置"],
+                      ["platform.config", "平台配置"],
+                      ["resource.write", "资源写入"],
+                      ["resource.delete", "资源删除"],
+                      ["resource.restart", "资源重启"],
+                      ["resource.scale", "资源扩缩容"],
+                      ["pod.exec", "Shell"],
+                      ["file.write", "文件写入"],
+                      ["access.denied", "权限拒绝"],
+                    ]}
+                  />
+                  <WlSelect<typeof auditResult>
+                    label="审计结果"
+                    width={150}
+                    value={auditResult}
+                    onChange={setAuditResult}
+                    options={[
+                      ["", "全部结果"],
+                      ["success", "成功"],
+                      ["failure", "失败"],
+                      ["denied", "拒绝"],
+                    ]}
+                  />
+                  <button type="button" disabled={auditLoading} onClick={() => setAuditRefresh(n => n + 1)} style={buttonStyle}>
                     {auditLoading ? "刷新中…" : "刷新"}
                   </button>
                 </div>
-                <div style={{ flex: 1, minHeight: 0, overflow: "auto", border: "1px solid var(--wl-border-sidebar)", borderRadius: 8 }}>
+                <div className="wl-settings-table">
                   <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 980 }}>
-                    <thead style={{ background: "var(--wl-bg-table)", position: "sticky", top: 0 }}>
+                    <thead>
                       <tr>
                         <th style={thStyle}>时间</th>
                         <th style={thStyle}>用户</th>
@@ -1220,7 +1202,7 @@ export const AdminAccessModal: React.FC<{
                       ))}
                     </tbody>
                   </table>
-                  {!auditLoading && auditItems.length === 0 && (
+                  {!auditLoading && !message && auditItems.length === 0 && (
                     <div style={{ padding: 14, color: "var(--wl-text-muted)", fontSize: 13 }}>暂无匹配的审计记录</div>
                   )}
                 </div>

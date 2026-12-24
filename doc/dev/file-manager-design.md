@@ -7,7 +7,7 @@
 ## 前端设计
 
 - 组件：`FileManagerPanel.tsx`
-- 交互组件：删除确认使用 **`ConfirmDialog`**，重命名/新建目录使用 **`InputDialog`**（与 `App.tsx` 资源列表批量确认同源视觉规范；`zIndex` 约 200，盖过底部面板）。
+- 删除确认使用 `ConfirmDialog`，重命名和新建目录使用 `InputDialog`。通过 `WlPortal` 挂载到页面顶层，避免被工作区裁切。确认删除时使用打开弹窗时记录的路径，目录刷新不会改变删除目标。
 - 容器：集成在 `BottomPanel` 的 Shell 标签页右侧
 - 状态按 tab 维度隔离：
   - 面板展开状态
@@ -16,22 +16,26 @@
 
 ### 路径地址栏（单条）
 
-- 面包屑与「手动输入路径」合并为**一条**地址栏，交互参考 Windows 11 资源管理器，视觉保持 CloudScope 深色主题。
+- 面包屑与「手动输入路径」合并为**一条**地址栏，交互参考 Windows 11 资源管理器，配色跟随 CloudScope 主题。
 - **面包屑模式（默认）**：左侧可选文件夹图标；各级目录名可点击跳转；段之间使用 `›` 分隔；路径较深时地址栏内区域可**横向滚动**。
 - **编辑模式**：点击地址栏右侧空白区域，或双击地址栏（未点在面包屑按钮上）进入；整条变为单行输入框，自动聚焦并**全选**当前完整路径。
 - **Enter**：按输入路径跳转；成功后回到面包屑模式。
 - **Esc 或失焦**：退出编辑并恢复面包屑展示；未提交的输入丢弃，避免与当前路径状态不一致。
-- 手动跳转若目录不存在：仍使用 `manualEnterPendingRef` 区分请求来源，前端展示固定文案「路径不存在，请检查」（不静默失败）。
+- 切换目录、刷新或收起面板会取消旧的列表请求。读取失败时清空列表与选择，展示错误。上传结束只刷新当前目录，收起时保留传输任务。
 
 ### 布局与宽度
 
 - 文件面板默认展开宽度 **520px**（用户可拖拽调整）；拖拽范围约 **300px–780px**。
 - 工具栏按钮使用 `nowrap` 与略紧凑间距，在常见桌面宽度下优先单行排布；极窄时工具栏可横向滚动，避免关键按钮被挤到第二行。
 
+### 列表排序与动效
+
+文件表头复用 `ResizableTh` 的整格点击与方向指示，列宽仍由面板布局控制。每个 `FileManagerPanel` 独立保存排序状态，`sortByState` 对当前目录条目做稳定排序，不重新请求目录数据。勾选按文件名保存。表体复用 `ResourceTableBody` 的虚拟滚动和排序动效，在当前目录内用文件名标识行。
+
 ## 列表数据与列目录输出
 
-- 列目录响应中每项除 `name` / `type` / `size` 外，可选字段 **`mtime`**（Unix 秒，修改时间），由容器内 `stat -c %Y` 取得；解析不到则为缺省。
-- Shell 脚本输出为制表符分隔的多列，字段约定见 `server/internal/httpapi/files.go`；前端类型 `ContainerFileEntry` 见 `web/src/api.ts`。
+- 每个条目调用一次 `stat -c '%s %Y %A %g %G'`。除 `name`、`type`、`size` 外，响应可包含 `mtime`（Unix 秒）、`permissions`（去掉文件类型前缀的九位权限串）、`gid`（含 0）和 `group`（组名）。组名未知时前端显示 GID，缺少 `stat` 时仍可列出文件和目录。
+- Shell 脚本用制表符分隔字段，每条记录以 `\n\0` 结束。从右侧识别类型、大小和元数据，保留文件名中的制表符和换行。元数据依次存放修改时间、权限、GID 和组名，组名可以含空格。解析器兼容仅有修改时间的旧记录。字段约定见 `server/internal/httpapi/files.go`，前端类型 `ContainerFileEntry` 见 `web/src/api.ts`。
 
 ## 后端接口
 
@@ -40,7 +44,7 @@
 - `POST /files/rename` 重命名
 - `POST /files/delete` 删除
 - `POST /files/upload` 上传
-- `GET /files/download` 下载（tar）
+- `GET /files/download` 默认返回 tar。浏览器通过 `completion=v1` 请求完成校验，服务端响应头 `X-CloudScope-Completion: v1` 表示启用。只有打包成功才追加 `CloudScope-Tar-Complete`，浏览器校验并移除标记后再保存 tar。
 
 ## 兼容性原则
 

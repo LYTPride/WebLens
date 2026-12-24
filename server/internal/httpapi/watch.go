@@ -16,20 +16,26 @@ func watchAndStream(c *gin.Context, id, ns string, w watch.Interface) {
 	streamWatch(c, id, ns, w, nil)
 }
 
+// Watch 建立后立即发送空行，让等待首个响应体分块的代理也能转发响应。
+// 前端按行读取时跳过空行，无需等待首个资源事件即可确认连接。
+func startWatchStream(w gin.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.WriteString("\n"); err != nil {
+		return err
+	}
+	w.Flush()
+	return nil
+}
+
 func streamWatch(c *gin.Context, id, ns string, w watch.Interface, project func(runtime.Object) any) {
 	defer w.Stop()
 
-	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if c.Writer.Header().Get("Cache-Control") == "" {
-		c.Writer.Header().Set("Cache-Control", "no-cache")
-	}
-	// 关闭常见反向代理对响应体的缓冲，避免 watch 事件被攒批延迟（运维体感「一分钟才更新」）
-	c.Writer.Header().Set("X-Accel-Buffering", "no")
-	c.Writer.WriteHeader(http.StatusOK)
-
-	flusher, ok := c.Writer.(http.Flusher)
-	if !ok {
-		log.Printf("watch cluster=%s namespace=%s: response writer does not support flush", id, ns)
+	if err := startWatchStream(c.Writer); err != nil {
 		return
 	}
 
@@ -66,7 +72,7 @@ func streamWatch(c *gin.Context, id, ns string, w watch.Interface, project func(
 				log.Printf("watch encode error cluster=%s namespace=%s: %v", id, ns, err)
 				return
 			}
-			flusher.Flush()
+			c.Writer.Flush()
 		}
 	}
 }

@@ -14,7 +14,7 @@ raw cache    ──►  derive（Status / 健康 / 排序键等）──► filt
 - **watch**：增量源；事件到达后应 **立即** 调用 `applyPodWatchEvent` / `applyK8sNamespacedWatchEvent` 写入 raw cache，**不**经过 TTL 阻塞。
 - **作用域内复用**：常规命名空间列表用最近一次成功加载的 scope 和 nonce 判断是否可先展示缓存。恢复订阅时用快照补齐缺口。
 - **派生**：如 Pod 表格 Status 用 `getPodStatusInfo(pod)`；健康提示用 `pod.healthLabel`（由后端 list/watch 计算）；**勿**把仅展示用的字符串当作唯一缓存字段。
-- **列表主标题（UI）**：`App.tsx` 中为 **`viewTitle[currentView] · namespace / 过滤后条数`**，**不**在标题中重复集群 ID / 作用域括号（与页面上方「集群与命名空间 · 当前：…」分工，避免长 ID 挤占横向空间）。
+- **列表主标题（UI）**：`App.tsx` 显示资源类型与命名空间，旁边的计数徽标使用筛选后的 `visibleCount`。集群信息由顶栏作用域选择器展示。
 
 ## 代码地图
 
@@ -55,6 +55,13 @@ raw cache    ──►  derive（Status / 健康 / 排序键等）──► filt
 
 ---
 
+## 主表渲染与排序反馈
+
+- 十种资源主表将完整的筛选排序结果交给 `ResourceTableBody`。只在渲染边界截取窗口，列表计数、关联定位和批量选择继续使用完整结果。保留原生表头、列宽和滚动容器。
+- `useTableWindow` 对行高前缀和二分查找，视口两端各预留 6 行。未测量行先用首屏主行均值估算，由 `ResizeObserver` 校正。展开区使用紧跟主行的 `tr[data-detail]`，与主行一起挂载并计入高度。占位行不参与测量和动效。
+- 行缓存按资源对象和 `inputs` 浅比较。新增影响行展示的状态时同步补充输入，保持资源对象不可变。通过 `useRowActions` 访问最近提交的回调，发起异步操作前保留当时的作用域回调。
+- 排序前后只测量窗口内的行，窗口外进入的资源按原始排序位置判断方向。已挂载的数据行（含缓冲和展开区）超过 40 行时使用轻量高亮。实时重排间隔小于 328 毫秒时，首次密集更新高亮，后续合并提示。手动排序、恢复默认排序会重置频率判断。
+
 ## 服务端时间基准（serverTimeMs）与 Age 列
 
 运维列表中的 **Age（存活时间）** 应对齐 **集群/apiserver 语义**，不能依赖用户本机 `Date.now()` 单独计算，否则本地改时间会出现负 Age、与 `kubectl` 明显不一致等问题。
@@ -75,7 +82,7 @@ raw cache    ──►  derive（Status / 健康 / 排序键等）──► filt
 | 校准入口（list / watch / 缺口 list 合并成功后） | `web/src/pages/App.tsx` → `syncServerClock` |
 | UI 每秒 tick（仅驱动重算，**不**直接当 Age 基准） | `web/src/hooks/useNowTick.ts` |
 | Age 展示与排序用秒数 | `web/src/utils/k8sCreationTimestamp.ts`（`formatAgeFromMetadata(meta, nowMs)`、`creationTimestampToAgeSeconds`）；**负时长钳为 0**，避免显示 `"-"` 误导 |
-| 排序按 Age 时 | `web/src/utils/resourceListSort.ts`：传入与列表同一 `nowMs`（`App.tsx` 中 `listAgeNow`）；仅在 `sort.key === "age"` 时把 tick 纳入 `useMemo` 依赖，避免无意义每秒全表重排 |
+| 排序按 Age 时 | `web/src/utils/resourceListSort.ts`：按服务端时间比较。创建时间相差不足一秒或未来时间归零可能改变排序时，复用 `App.tsx` 的秒级节拍。常规展示由 `ListAgeProvider` 独立更新窗口内的 Age 单元格和时钟偏差提示 |
 
 **推进模型**：每次收到合法的 `serverTimeMs`，记录 `serverTimeMs` 与当时的 `performance.now()`；任意时刻 **服务端逻辑 now** = `lastServerTimeMs + (performance.now() - lastSyncedPerfNow)`。两次锚点之间 Age 仍稳定递增，且 **不随用户手动篡改系统时钟** 漂移（单调时钟为主）。
 
@@ -84,6 +91,8 @@ raw cache    ──►  derive（Status / 健康 / 排序键等）──► filt
 ---
 
 ## Watch 缺口与 list 合并补齐（非轮询主路径）
+
+Pod 和通用资源的 Watch 建立后，服务端通过 `startWatchStream` 立即写入一个空行并调用 `Flush()`，让客户端在没有资源事件时也能收到响应。客户端按行读取时跳过空行。只有后续 JSON 事件参与资源更新和时钟校准。
 
 切页、重连或恢复可见性时可能漏事件。Deployments、StatefulSets、Ingresses、Services、PVC、ConfigMaps 和 Events 使用独立请求控制器。同一加载期间合并补齐请求，Watch 仍即时生效。按 namespace/name 保留在途对象的最后一次变化并在快照到达时重放。旧请求取消后不再写入数据或同步状态。
 

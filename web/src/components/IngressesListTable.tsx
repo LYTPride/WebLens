@@ -1,5 +1,7 @@
 import React, { Fragment } from "react";
 import { deleteIngress } from "../api";
+import { ListAgeCell } from "./ListAge";
+import { ResourceTableBody, useRowActions } from "./ResourceTableBody";
 import { ResizableTh } from "./ResizableTh";
 import {
   isIngressSortableColumnKey,
@@ -8,6 +10,7 @@ import {
 } from "../utils/resourceListSort";
 import { deriveIngressListSummary } from "../utils/ingressTable";
 import { type IngressPodFilter } from "../utils/ingressTroubleshoot";
+import { ResourceRowMenuItem } from "./ResourceRowMenu";
 import { DropdownMenuPortal } from "./DropdownMenuPortal";
 import { ResourceJumpChip } from "./ResourceJumpChip";
 import { ResourceNameWithCopy } from "./ResourceNameWithCopy";
@@ -23,7 +26,6 @@ import {
   secondaryExpandDataCellStyle,
   secondaryExpandTdBase,
 } from "./SecondaryExpandTable";
-import { formatAgeFromMetadata } from "../utils/k8sCreationTimestamp";
 import { trackUsage } from "../utils/usageAnalytics";
 import { CopyIcon } from "./icons/CopyIcon";
 
@@ -52,14 +54,12 @@ interface Props {
   ingressMenuOpenKey: string | null;
   ingressRowBusyKey: string | null;
   ingressTroubleshootByKey: Map<string, IngressTroubleshootResult>;
-  listAgeNow: number;
   setExpandedIngressKeys: React.Dispatch<React.SetStateAction<Set<string>>>;
   openDescribeForIngress: (ing: IngressRow) => void;
   copyName: (value: string) => void;
   ingressMenuTriggerRef: React.RefObject<HTMLButtonElement>;
   effectiveClusterId: string | null;
   setIngressMenuOpenKey: React.Dispatch<React.SetStateAction<string | null>>;
-  menuItemStyleForDropdown: React.CSSProperties;
   openEditIngressTab: (ing: IngressRow) => void;
   canResourceWrite: boolean;
   openAuditedActionConfirm: (request: AuditedActionConfirmRequest) => void;
@@ -78,12 +78,17 @@ interface Props {
 export function IngressesListTable({
   ingressTableTotalWidth, ingressColumnWidths, ingressesListSort, setIngressesListSort,
   beginResizeIngress, ingressLoading, ingressItems, sortedIngresses, expandedIngressKeys,
-  ingressMenuOpenKey, ingressRowBusyKey, ingressTroubleshootByKey, listAgeNow, setExpandedIngressKeys, openDescribeForIngress, copyName,
-  ingressMenuTriggerRef, effectiveClusterId, setIngressMenuOpenKey, menuItemStyleForDropdown,
+  ingressMenuOpenKey, ingressRowBusyKey, ingressTroubleshootByKey, setExpandedIngressKeys, openDescribeForIngress, copyName,
+  ingressMenuTriggerRef, effectiveClusterId, setIngressMenuOpenKey,
   openEditIngressTab, canResourceWrite, openAuditedActionConfirm, setIngressRowBusyKey,
   usageScopeFields, setIngressItems, setToastMessage, setError, ingressRuleColumnWidths,
   beginResizeIngressRule, ingressRuleExpandTotalWidth, jumpIngressToServices, jumpIngressToPods,
 }: Props) {
+  const actions = useRowActions({
+    openDescribeForIngress, copyName, openEditIngressTab, openAuditedActionConfirm, usageScopeFields,
+    jumpIngressToServices, jumpIngressToPods,
+  });
+
   return (
     <>
       <table
@@ -126,22 +131,30 @@ export function IngressesListTable({
             })}
           </tr>
         </thead>
-        <tbody className="wl-table-body">
-          {ingressLoading && ingressItems.length === 0 && (
-            <tr className="wl-table-row">
-              <td colSpan={9} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                加载中…
-              </td>
-            </tr>
-          )}
-          {!ingressLoading && sortedIngresses.length === 0 && (
-            <tr className="wl-table-row">
-              <td colSpan={9} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
-                暂无 Ingress
-              </td>
-            </tr>
-          )}
-          {sortedIngresses.map((raw) => {
+        <ResourceTableBody rows={sortedIngresses} sort={ingressesListSort}
+          inputs={(_row, key) => [
+            expandedIngressKeys.has(key), ingressMenuOpenKey === key, ingressRowBusyKey === key,
+            ingressTroubleshootByKey.get(key), effectiveClusterId, canResourceWrite, ingressRuleColumnWidths,
+            beginResizeIngressRule, ingressRuleExpandTotalWidth,
+          ]}
+          placeholder={<>
+            {ingressLoading && ingressItems.length === 0 && (
+              <tr className="wl-table-row">
+                <td colSpan={9} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                  加载中…
+                </td>
+              </tr>
+            )}
+            {!ingressLoading && sortedIngresses.length === 0 && (
+              <tr className="wl-table-row">
+                <td colSpan={9} style={{ ...tdStyle, textAlign: "center", color: "var(--wl-text-secondary)" }}>
+                  暂无 Ingress
+                </td>
+              </tr>
+            )}
+          </>}
+        >
+          {(raw) => {
             const ing = raw as IngressRow;
             const menuKey = `${ing.metadata.namespace ?? ""}/${ing.metadata.name}`;
             const expanded = expandedIngressKeys.has(menuKey);
@@ -157,7 +170,6 @@ export function IngressesListTable({
               whiteSpace: "nowrap",
               maxWidth: 0,
             };
-            const age = formatAgeFromMetadata(ing.metadata, listAgeNow);
             const ns = ing.metadata.namespace ?? "";
             const iname = ing.metadata.name;
             return (
@@ -208,7 +220,7 @@ export function IngressesListTable({
                           className="wl-table-hover-copy__truncate"
                           onClick={(e) => {
                             e.stopPropagation();
-                            openDescribeForIngress(ing);
+                            actions.current.openDescribeForIngress(ing);
                           }}
                           style={{
                             padding: 0,
@@ -227,7 +239,7 @@ export function IngressesListTable({
                         className="wl-table-hover-copy__btn"
                         onClick={(e) => {
                           e.stopPropagation();
-                          copyName(iname);
+                          actions.current.copyName(iname);
                         }}
                         title="复制 Ingress 名称"
                         aria-label={`复制 Ingress 名称：${iname}`}
@@ -305,15 +317,14 @@ export function IngressesListTable({
                   >
                     {diag.label === "健康" ? "正常" : diag.summary}
                   </td>
-                  <td style={baseCell} title={age}>
-                    {age}
-                  </td>
+                  <ListAgeCell metadata={ing.metadata} style={baseCell} title />
                   <td style={{ ...tdStyle, overflow: "visible" }} onClick={(e) => e.stopPropagation()}>
                     <div style={{ position: "relative" }}>
                       <button
                         ref={isMenuOpen ? ingressMenuTriggerRef : undefined}
                         type="button"
                         className="wl-table-menu-trigger"
+                        aria-expanded={isMenuOpen}
                         disabled={rowBusy || !effectiveClusterId}
                         onClick={() => setIngressMenuOpenKey((k) => (k === menuKey ? null : menuKey))}
                         style={{
@@ -337,28 +348,24 @@ export function IngressesListTable({
                         onClose={() => setIngressMenuOpenKey(null)}
                         triggerRef={ingressMenuTriggerRef}
                         align="right"
-                        surfaceStyle={{ padding: "4px 0", minWidth: 160 }}
+                        surfaceClassName="wl-row-menu"
                       >
-                        <button
-                          type="button"
-                          className="wl-menu-item"
-                          style={menuItemStyleForDropdown}
+                        <ResourceRowMenuItem
+                          icon="edit"
                           disabled={rowBusy}
-                          onClick={() => openEditIngressTab(ing)}
+                          onClick={() => actions.current.openEditIngressTab(ing)}
                         >
-                          <span style={{ marginRight: 8 }}>✎</span> {canResourceWrite ? "Edit" : "View YAML"}
-                        </button>
-                        <button
-                          type="button"
-                          className="wl-menu-item wl-menu-item-danger"
-                          style={{
-                            ...menuItemStyleForDropdown,
-                            display: canResourceWrite ? undefined : "none",
-                          }}
+                          {canResourceWrite ? "Edit" : "View YAML"}
+                        </ResourceRowMenuItem>
+                        <ResourceRowMenuItem
+                          icon="delete"
+                          danger
+                          hidden={!canResourceWrite}
                           disabled={rowBusy || !effectiveClusterId}
                           onClick={() => {
                             setIngressMenuOpenKey(null);
                             if (!effectiveClusterId) return;
+                            const { openAuditedActionConfirm, usageScopeFields } = actions.current;
                             openAuditedActionConfirm({
                               title: "确认删除 1 个 Ingress？",
                               description: "删除后不可恢复。",
@@ -397,15 +404,15 @@ export function IngressesListTable({
                             });
                           }}
                         >
-                          <span style={{ marginRight: 8 }}>🗑</span> Delete
-                        </button>
+                          Delete
+                        </ResourceRowMenuItem>
                       </DropdownMenuPortal>
                       )}
                     </div>
                   </td>
                 </tr>
                 {expanded && (
-                  <tr className="wl-table-row">
+                  <tr data-detail="" className="wl-table-row">
                     <td
                       colSpan={9}
                       style={{
@@ -460,7 +467,7 @@ export function IngressesListTable({
                                 {r.serviceName && r.serviceName !== "—" ? (
                                   <ResourceNameWithCopy
                                     name={r.serviceName}
-                                    onCopy={copyName}
+                                    onCopy={actions.current.copyName}
                                     fontSize={12}
                                     copyButtonTitle="复制 Service 名称"
                                   />
@@ -486,14 +493,14 @@ export function IngressesListTable({
                                     <ResourceJumpChip
                                       label="Services"
                                       compact
-                                      onClick={() => jumpIngressToServices(r.serviceName, ing.metadata.namespace)}
+                                      onClick={() => actions.current.jumpIngressToServices(r.serviceName, ing.metadata.namespace)}
                                       title="打开 Services 列表并过滤此名称"
                                     />
                                     <ResourceJumpChip
                                       label="Pods"
                                       compact
                                       disabled={!r.podFilter}
-                                      onClick={() => r.podFilter && jumpIngressToPods(r.podFilter)}
+                                      onClick={() => r.podFilter && actions.current.jumpIngressToPods(r.podFilter)}
                                       title={r.podFilter ? "按此 Service 的标签选择器查看 Pods" : "没有可用的 Service 标签选择器"}
                                     />
                                   </div>
@@ -511,8 +518,8 @@ export function IngressesListTable({
                 )}
               </Fragment>
             );
-          })}
-        </tbody>
+          }}
+        </ResourceTableBody>
       </table>
     </>
   );

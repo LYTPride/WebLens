@@ -22,6 +22,34 @@ export function readCreationTimestampFromMetadata(
   return undefined;
 }
 
+const timestamps = new WeakMap<object, { raw: string; ms: number }>();
+
+function creationMs(meta?: { creationTimestamp?: unknown; creation_timestamp?: unknown }): number | null {
+  if (!meta) return null;
+  const raw = readCreationTimestampFromMetadata(meta);
+  if (!raw) return null;
+  const cached = timestamps.get(meta);
+  if (cached?.raw === raw) return cached.ms;
+  const ms = Date.parse(raw);
+  if (Number.isNaN(ms)) return null;
+  timestamps.set(meta, { raw, ms });
+  return ms;
+}
+
+/** 秒数取整只可能改变相差不足一秒的并列关系。未来时间在归零期间也要继续检查。 */
+export function ageSortLiveUntil(rows: readonly { metadata?: object }[]): number {
+  const times = new Set<number>();
+  for (const row of rows) {
+    const ms = creationMs(row.metadata);
+    if (ms !== null) times.add(ms);
+  }
+  const sorted = Array.from(times).sort((a, b) => a - b);
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] - sorted[i - 1] < 1000) return Infinity;
+  }
+  return sorted.length > 1 ? sorted[sorted.length - 1] + 1000 : 0;
+}
+
 /**
  * 由 metadata.creationTimestamp 计算存活时间展示串（与 kubectl age 语义一致：相对当前时刻）。
  * @param nowMs 由 useNowTick 等统一传入，避免 Age 仅随 watch 刷新
@@ -30,11 +58,8 @@ export function formatAgeFromMetadata(
   meta: { creationTimestamp?: unknown; creation_timestamp?: unknown } | undefined,
   nowMs: number = Date.now(),
 ): string {
-  const ts = readCreationTimestampFromMetadata(meta);
-  if (!ts) return "-";
-  const start = Date.parse(ts);
-  if (Number.isNaN(start)) return "-";
-  const sec = Math.max(0, Math.floor((nowMs - start) / 1000));
+  const sec = creationTimestampToAgeSeconds(meta, nowMs);
+  if (sec === null) return "-";
   if (sec < 60) {
     return `${sec}s`;
   }
@@ -58,9 +83,7 @@ export function creationTimestampToAgeSeconds(
   meta: { creationTimestamp?: unknown; creation_timestamp?: unknown } | undefined,
   nowMs: number = Date.now(),
 ): number | null {
-  const ts = readCreationTimestampFromMetadata(meta);
-  if (!ts) return null;
-  const start = Date.parse(ts);
-  if (Number.isNaN(start)) return null;
+  const start = creationMs(meta);
+  if (start === null) return null;
   return Math.max(0, Math.floor((nowMs - start) / 1000));
 }

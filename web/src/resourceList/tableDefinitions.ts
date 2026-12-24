@@ -21,8 +21,8 @@ export const POD_COLUMN_DEFAULTS: Record<(typeof POD_COLUMN_KEYS)[number], numbe
   node: 140,
   age: 90,
   health: 100,
-  status: 80,
-  restarts: 70,
+  status: 144,
+  restarts: 90,
   containers: 70,
   actions: 80,
 };
@@ -226,9 +226,3 @@ export type IngressRow = K8sItem & {
   metadata: K8sItem["metadata"] & { creationTimestamp?: string };
   spec?: Record<string, unknown>;
 };
-
-/** 排序位移追踪 / 高亮用行 id（与表格行 key 策略一致） */
-export function deploymentTableSortRowId(row: K8sItem): string {
-  const m = row.metadata;
-  return (m.uid as string) || `${m.namespace ?? ""}/${m.name}`;
-}

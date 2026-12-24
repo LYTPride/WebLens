@@ -47,12 +47,7 @@ function runningPercentLabel(t: TransferTask): string | null {
   if (t.percent == null || t.status !== "running") return null;
   if (t.kind === "upload") return `${t.percent}%`;
   if (t.downloadBasis === "exact") return `${t.percent}%（真实）`;
-  if (t.downloadBasis === "estimated" && t.estimateTotalBytes != null && t.estimateTotalBytes > 0) {
-    const raw = (t.loaded / t.estimateTotalBytes) * 100;
-    const n = Math.round(raw);
-    if (raw > 100) return `约 97%（估算）`;
-    return `约 ${Math.min(99, n)}%（估算）`;
-  }
+  if (t.downloadBasis === "estimated") return `约 ${t.percent}%（估算）`;
   return null;
 }
 
@@ -141,7 +136,7 @@ export function FileTransferTasksPanel({ tasks, defaultCollapsed = false, onDism
                             ? "var(--wl-status-error-text)"
                             : t.status === "success"
                               ? "#22c55e"
-                              : "var(--wl-accent-sky)",
+                              : "var(--wl-ink)",
                     }}
                   />
                 </div>
@@ -157,6 +152,7 @@ export function FileTransferTasksPanel({ tasks, defaultCollapsed = false, onDism
                     ...detailLine,
                     color: t.status === "error" ? "var(--wl-status-error-text)" : "var(--wl-text-muted)",
                     whiteSpace: "pre-line",
+                    overflowWrap: "anywhere",
                   }}
                 >
                   {t.detail}
@@ -185,7 +181,7 @@ function kindTag(kind: TransferKind): React.CSSProperties {
 function statusStyle(s: TransferStatus): React.CSSProperties {
   if (s === "success") return { color: "var(--wl-status-success-text)", fontSize: 11 };
   if (s === "error") return { color: "var(--wl-status-error-text)", fontSize: 11 };
-  return { color: "var(--wl-accent-sky)", fontSize: 11 };
+  return { color: "var(--wl-ink)", fontSize: 11 };
 }
 
 const panelWrap: React.CSSProperties = {
@@ -280,7 +276,7 @@ const indeterminateBar: React.CSSProperties = {
   height: "100%",
   width: "36%",
   borderRadius: 2,
-  backgroundColor: "var(--wl-accent-sky)",
+  backgroundColor: "var(--wl-ink)",
   animation: "wl-transfer-slide 1.1s ease-in-out infinite",
 };
 
